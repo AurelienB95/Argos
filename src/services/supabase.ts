@@ -1,0 +1,603 @@
+import {createClient, type SupabaseClient} from '@supabase/supabase-js';
+import type {
+  ArgosSettings,
+  Channel,
+  ChannelInput,
+  ChannelType,
+  NewSalePayload,
+  PaymentMethod,
+  Product,
+  ProductInput,
+  Sale,
+  SaleItem,
+} from '../types';
+import {isValidSupabaseUrl, roundCurrency} from '../utils/analytics';
+
+let cachedClient: SupabaseClient | null = null;
+let cachedSignature = '';
+
+export function isSupabaseConfigured(settings: ArgosSettings): boolean {
+  return isValidSupabaseUrl(settings.supabaseUrl) && settings.supabaseKey.trim().length > 10;
+}
+
+export function getSupabaseClient(settings: ArgosSettings): SupabaseClient | null {
+  const url = settings.supabaseUrl.trim();
+  const key = settings.supabaseKey.trim();
+  if (!isValidSupabaseUrl(url) || !key) return null;
+
+  const signature = `${url}|${key}`;
+  if (cachedClient && cachedSignature === signature) {
+    return cachedClient;
+  }
+
+  cachedClient = createClient(url, key, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+  cachedSignature = signature;
+  return cachedClient;
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  message: string;
+  productCount?: number;
+}
+
+export async function testSupabaseConnection(
+  settings: ArgosSettings
+): Promise<ConnectionTestResult> {
+  if (!settings.supabaseUrl.trim()) {
+    return {ok: false, message: 'Renseignez une URL Supabase valide (https://...supabase.co).'};
+  }
+  if (!isValidSupabaseUrl(settings.supabaseUrl)) {
+    return {ok: false, message: 'Le format de l’URL Supabase est invalide.'};
+  }
+  if (!settings.supabaseKey.trim()) {
+    return {ok: false, message: 'Renseignez la clé Anon / Publishable Supabase.'};
+  }
+
+  const client = getSupabaseClient(settings);
+  if (!client) {
+    return {ok: false, message: 'Impossible d’initialiser le client Supabase.'};
+  }
+
+  try {
+    const {count, error} = await client
+      .from('products')
+      .select('id', {count: 'exact', head: true});
+
+    if (error) {
+      if (error.message.includes('relation') || error.code === '42P01') {
+        return {
+          ok: false,
+          message:
+            'Connexion établie, mais la table "products" est introuvable. Copiez le schéma SQL ci-dessous dans Supabase.',
+        };
+      }
+      return {
+        ok: false,
+        message: `Erreur Supabase : ${error.message}`,
+      };
+    }
+
+    return {
+      ok: true,
+      productCount: count ?? 0,
+      message: `Connexion réussie · ${count ?? 0} produit${(count ?? 0) > 1 ? 's' : ''} détecté${(count ?? 0) > 1 ? 's' : ''} dans "products".`,
+    };
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'Erreur réseau';
+    return {
+      ok: false,
+      message: `Impossible de joindre Supabase : ${detail}`,
+    };
+  }
+}
+
+export async function fetchProducts(client: SupabaseClient): Promise<Product[]> {
+  const {data, error} = await client
+    .from('products')
+    .select('id, name, category, format, cost_price, sale_price, stock, is_active, created_at')
+    .order('name', {ascending: true});
+
+  if (error) {
+    throw new Error(`Lecture des produits impossible : ${error.message}`);
+  }
+
+  return (data ?? []).map((row) => ({
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    category: String(row.category ?? 'Classiques'),
+    format: String(row.format ?? ''),
+    cost_price: Number(row.cost_price ?? 0),
+    sale_price: Number(row.sale_price ?? 0),
+    stock: Number(row.stock ?? 0),
+    is_active: Boolean(row.is_active),
+    created_at: String(row.created_at ?? new Date().toISOString()),
+  }));
+}
+
+export async function createProduct(
+  client: SupabaseClient,
+  input: ProductInput
+): Promise<Product> {
+  const {data, error} = await client
+    .from('products')
+    .insert({
+      name: input.name.trim(),
+      category: input.category.trim() || 'Classiques',
+      format: input.format.trim(),
+      cost_price: roundCurrency(input.cost_price),
+      sale_price: roundCurrency(input.sale_price),
+      stock: Math.max(0, Math.round(input.stock)),
+      is_active: input.is_active,
+    })
+    .select('id, name, category, format, cost_price, sale_price, stock, is_active, created_at')
+    .single();
+
+  if (error || !data) {
+    throw new Error(`Création du produit impossible : ${error?.message ?? 'Réponse vide'}`);
+  }
+
+  return {
+    id: String(data.id),
+    name: String(data.name),
+    category: String(data.category ?? 'Classiques'),
+    format: String(data.format ?? ''),
+    cost_price: Number(data.cost_price ?? 0),
+    sale_price: Number(data.sale_price ?? 0),
+    stock: Number(data.stock ?? 0),
+    is_active: Boolean(data.is_active),
+    created_at: String(data.created_at ?? new Date().toISOString()),
+  };
+}
+
+export async function updateProduct(
+  client: SupabaseClient,
+  id: string,
+  input: Partial<ProductInput>
+): Promise<Product> {
+  const payload: Record<string, unknown> = {};
+  if (input.name !== undefined) payload.name = input.name.trim();
+  if (input.category !== undefined) payload.category = input.category.trim() || 'Classiques';
+  if (input.format !== undefined) payload.format = input.format.trim();
+  if (input.cost_price !== undefined) payload.cost_price = roundCurrency(input.cost_price);
+  if (input.sale_price !== undefined) payload.sale_price = roundCurrency(input.sale_price);
+  if (input.stock !== undefined) payload.stock = Math.max(0, Math.round(input.stock));
+  if (input.is_active !== undefined) payload.is_active = input.is_active;
+
+  const {data, error} = await client
+    .from('products')
+    .update(payload)
+    .eq('id', id)
+    .select('id, name, category, format, cost_price, sale_price, stock, is_active, created_at')
+    .single();
+
+  if (error || !data) {
+    throw new Error(`Mise à jour du produit impossible : ${error?.message ?? 'Réponse vide'}`);
+  }
+
+  return {
+    id: String(data.id),
+    name: String(data.name),
+    category: String(data.category ?? 'Classiques'),
+    format: String(data.format ?? ''),
+    cost_price: Number(data.cost_price ?? 0),
+    sale_price: Number(data.sale_price ?? 0),
+    stock: Number(data.stock ?? 0),
+    is_active: Boolean(data.is_active),
+    created_at: String(data.created_at ?? new Date().toISOString()),
+  };
+}
+
+export async function deleteProduct(client: SupabaseClient, id: string): Promise<void> {
+  const {error} = await client.from('products').delete().eq('id', id);
+  if (error) {
+    throw new Error(`Suppression du produit impossible : ${error.message}`);
+  }
+}
+
+function normalizeChannelType(raw: unknown): ChannelType {
+  const value = String(raw ?? '').toLowerCase();
+  if (value === 'market' || value === 'marché' || value === 'marche') return 'market';
+  if (value === 'consignment' || value === 'dépôt-vente' || value === 'depot-vente' || value === 'depot') {
+    return 'consignment';
+  }
+  return 'direct';
+}
+
+function mapChannelRow(row: Record<string, unknown>): Channel {
+  return {
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    type: normalizeChannelType(row.type),
+    stand_fee: Number(row.stand_fee ?? 0),
+    commission_rate: Number(row.commission_rate ?? 0),
+    start_date: row.start_date ? String(row.start_date) : null,
+    end_date: row.end_date ? String(row.end_date) : null,
+    is_active: row.is_active !== undefined ? Boolean(row.is_active) : true,
+    created_at: String(row.created_at ?? new Date().toISOString()),
+  };
+}
+
+export async function fetchChannels(client: SupabaseClient): Promise<Channel[]> {
+  const {data, error} = await client
+    .from('channels')
+    .select('id, name, type, stand_fee, commission_rate, start_date, end_date, is_active, created_at')
+    .order('created_at', {ascending: false});
+
+  if (error) {
+    if (error.message.includes('relation') || error.code === '42P01') {
+      return [];
+    }
+    throw new Error(`Lecture des canaux impossible : ${error.message}`);
+  }
+
+  return (data ?? []).map((row) => mapChannelRow(row as Record<string, unknown>));
+}
+
+export async function createChannel(
+  client: SupabaseClient,
+  input: ChannelInput
+): Promise<Channel> {
+  const {data, error} = await client
+    .from('channels')
+    .insert({
+      name: input.name.trim(),
+      type: input.type,
+      stand_fee: input.type === 'market' ? roundCurrency(Math.max(0, input.stand_fee)) : 0,
+      commission_rate:
+        input.type === 'consignment' ? roundCurrency(Math.max(0, Math.min(100, input.commission_rate))) : 0,
+      start_date: input.start_date || null,
+      end_date: input.end_date || null,
+      is_active: input.is_active,
+    })
+    .select('id, name, type, stand_fee, commission_rate, start_date, end_date, is_active, created_at')
+    .single();
+
+  if (error || !data) {
+    throw new Error(`Création du canal impossible : ${error?.message ?? 'Réponse vide'}`);
+  }
+
+  return mapChannelRow(data as Record<string, unknown>);
+}
+
+export async function updateChannel(
+  client: SupabaseClient,
+  id: string,
+  input: Partial<ChannelInput>
+): Promise<Channel> {
+  const payload: Record<string, unknown> = {};
+  if (input.name !== undefined) payload.name = input.name.trim();
+  if (input.type !== undefined) payload.type = input.type;
+  if (input.stand_fee !== undefined) payload.stand_fee = roundCurrency(Math.max(0, input.stand_fee));
+  if (input.commission_rate !== undefined) {
+    payload.commission_rate = roundCurrency(Math.max(0, Math.min(100, input.commission_rate)));
+  }
+  if (input.start_date !== undefined) payload.start_date = input.start_date || null;
+  if (input.end_date !== undefined) payload.end_date = input.end_date || null;
+  if (input.is_active !== undefined) payload.is_active = input.is_active;
+
+  const {data, error} = await client
+    .from('channels')
+    .update(payload)
+    .eq('id', id)
+    .select('id, name, type, stand_fee, commission_rate, start_date, end_date, is_active, created_at')
+    .single();
+
+  if (error || !data) {
+    throw new Error(`Mise à jour du canal impossible : ${error?.message ?? 'Réponse vide'}`);
+  }
+
+  return mapChannelRow(data as Record<string, unknown>);
+}
+
+export async function deleteChannel(client: SupabaseClient, id: string): Promise<void> {
+  const {error} = await client.from('channels').delete().eq('id', id);
+  if (error) {
+    throw new Error(`Suppression du canal impossible : ${error.message}`);
+  }
+}
+
+export async function fetchSales(client: SupabaseClient): Promise<Sale[]> {
+  let {data, error} = await client
+    .from('sales')
+    .select(
+      'id, total_amount, total_cost, net_margin, payment_method, channel_id, event_name, sumup_transaction_id, created_at, sale_items (id, sale_id, product_id, product_name, quantity, unit_price, unit_cost)'
+    )
+    .order('created_at', {ascending: false})
+    .limit(500);
+
+  // Graceful fallback if an existing Supabase sales table does not yet have channel_id column
+  if (error && error.message.toLowerCase().includes('channel_id')) {
+    const fallback = await client
+      .from('sales')
+      .select(
+        'id, total_amount, total_cost, net_margin, payment_method, event_name, sumup_transaction_id, created_at, sale_items (id, sale_id, product_id, product_name, quantity, unit_price, unit_cost)'
+      )
+      .order('created_at', {ascending: false})
+      .limit(500);
+    data = (fallback.data ?? []).map((row) => ({...row, channel_id: null}));
+    error = fallback.error;
+  }
+
+  if (error) {
+    throw new Error(`Lecture des ventes impossible : ${error.message}`);
+  }
+
+  return (data ?? []).map((row) => {
+    const rawItems = Array.isArray(row.sale_items) ? row.sale_items : [];
+    const items: SaleItem[] = rawItems.map((item) => ({
+      id: String(item.id),
+      sale_id: String(item.sale_id),
+      product_id: item.product_id ? String(item.product_id) : null,
+      product_name: String(item.product_name ?? 'Article'),
+      quantity: Number(item.quantity ?? 1),
+      unit_price: Number(item.unit_price ?? 0),
+      unit_cost: Number(item.unit_cost ?? 0),
+    }));
+
+    const payment = row.payment_method === 'Espèces' ? 'Espèces' : 'CB';
+    const totalAmount = Number(row.total_amount ?? 0);
+    const totalCost = Number(row.total_cost ?? 0);
+
+    return {
+      id: String(row.id),
+      total_amount: totalAmount,
+      total_cost: totalCost,
+      net_margin: Number(row.net_margin ?? roundCurrency(totalAmount - totalCost)),
+      payment_method: payment,
+      channel_id: row.channel_id ? String(row.channel_id) : null,
+      event_name: row.event_name ? String(row.event_name) : null,
+      sumup_transaction_id: row.sumup_transaction_id ? String(row.sumup_transaction_id) : null,
+      created_at: String(row.created_at ?? new Date().toISOString()),
+      items,
+    };
+  });
+}
+
+export async function createSale(
+  client: SupabaseClient,
+  payload: NewSalePayload,
+  currentProducts: Product[]
+): Promise<Sale> {
+  const totalAmount = roundCurrency(
+    payload.items.reduce((acc, item) => acc + item.unit_price * item.quantity, 0)
+  );
+  const totalCost = roundCurrency(
+    payload.items.reduce((acc, item) => acc + item.unit_cost * item.quantity, 0)
+  );
+  const netMargin = roundCurrency(totalAmount - totalCost);
+
+  const saleInsert: Record<string, unknown> = {
+    total_amount: totalAmount,
+    total_cost: totalCost,
+    net_margin: netMargin,
+    payment_method: payload.payment_method,
+    channel_id: payload.channel_id || null,
+    event_name: payload.event_name?.trim() || null,
+    sumup_transaction_id: payload.sumup_transaction_id?.trim() || null,
+  };
+  if (payload.id) {
+    saleInsert.id = payload.id;
+  }
+  if (payload.created_at) {
+    saleInsert.created_at = payload.created_at;
+  }
+
+  let {data: saleRow, error: saleError} = await client
+    .from('sales')
+    .insert(saleInsert)
+    .select(
+      'id, total_amount, total_cost, net_margin, payment_method, channel_id, event_name, sumup_transaction_id, created_at'
+    )
+    .single();
+
+  if (saleError && saleError.message.toLowerCase().includes('channel_id')) {
+    delete saleInsert.channel_id;
+    const retry = await client
+      .from('sales')
+      .insert(saleInsert)
+      .select(
+        'id, total_amount, total_cost, net_margin, payment_method, event_name, sumup_transaction_id, created_at'
+      )
+      .single();
+    saleRow = retry.data ? {...retry.data, channel_id: null} : null;
+    saleError = retry.error;
+  }
+
+  // Idempotent replay: if the client UUID already exists in Supabase (PK violation 23505), return existing sale
+  if (saleError && saleError.code === '23505' && payload.id) {
+    const existing = await client
+      .from('sales')
+      .select(
+        'id, total_amount, total_cost, net_margin, payment_method, channel_id, event_name, sumup_transaction_id, created_at, sale_items (id, sale_id, product_id, product_name, quantity, unit_price, unit_cost)'
+      )
+      .eq('id', payload.id)
+      .maybeSingle();
+
+    if (existing.data) {
+      const rawItems = Array.isArray(existing.data.sale_items) ? existing.data.sale_items : [];
+      return {
+        id: String(existing.data.id),
+        total_amount: Number(existing.data.total_amount ?? totalAmount),
+        total_cost: Number(existing.data.total_cost ?? totalCost),
+        net_margin: Number(existing.data.net_margin ?? netMargin),
+        payment_method: existing.data.payment_method === 'Espèces' ? 'Espèces' : 'CB',
+        channel_id: existing.data.channel_id ? String(existing.data.channel_id) : null,
+        event_name: existing.data.event_name ? String(existing.data.event_name) : null,
+        sumup_transaction_id: existing.data.sumup_transaction_id
+          ? String(existing.data.sumup_transaction_id)
+          : null,
+        created_at: String(existing.data.created_at ?? new Date().toISOString()),
+        items: rawItems.map((item) => ({
+          id: String(item.id),
+          sale_id: String(item.sale_id),
+          product_id: item.product_id ? String(item.product_id) : null,
+          product_name: String(item.product_name ?? 'Article'),
+          quantity: Number(item.quantity ?? 1),
+          unit_price: Number(item.unit_price ?? 0),
+          unit_cost: Number(item.unit_cost ?? 0),
+        })),
+      };
+    }
+  }
+
+  if (saleError || !saleRow) {
+    throw new Error(`Enregistrement de la vente impossible : ${saleError?.message ?? 'Réponse vide'}`);
+  }
+
+  const saleId = String(saleRow.id);
+  const itemsToInsert = payload.items.map((item) => ({
+    sale_id: saleId,
+    product_id: item.product_id,
+    product_name: item.product_name,
+    quantity: item.quantity,
+    unit_price: roundCurrency(item.unit_price),
+    unit_cost: roundCurrency(item.unit_cost),
+  }));
+
+  let savedItems: SaleItem[] = [];
+  if (itemsToInsert.length > 0) {
+    const {data: itemRows, error: itemError} = await client
+      .from('sale_items')
+      .insert(itemsToInsert)
+      .select('id, sale_id, product_id, product_name, quantity, unit_price, unit_cost');
+
+    if (itemError) {
+      await client.from('sales').delete().eq('id', saleId);
+      throw new Error(`Enregistrement des lignes impossible : ${itemError.message}`);
+    }
+
+    savedItems = (itemRows ?? []).map((item) => ({
+      id: String(item.id),
+      sale_id: String(item.sale_id),
+      product_id: item.product_id ? String(item.product_id) : null,
+      product_name: String(item.product_name ?? 'Article'),
+      quantity: Number(item.quantity ?? 1),
+      unit_price: Number(item.unit_price ?? 0),
+      unit_cost: Number(item.unit_cost ?? 0),
+    }));
+
+    // Best-effort stock decrement for linked products
+    for (const item of payload.items) {
+      if (!item.product_id) continue;
+      const matching = currentProducts.find((p) => p.id === item.product_id);
+      if (!matching) continue;
+      const nextStock = Math.max(0, matching.stock - item.quantity);
+      await client.from('products').update({stock: nextStock}).eq('id', item.product_id);
+    }
+  }
+
+  return {
+    id: saleId,
+    total_amount: Number(saleRow.total_amount ?? totalAmount),
+    total_cost: Number(saleRow.total_cost ?? totalCost),
+    net_margin: Number(saleRow.net_margin ?? netMargin),
+    payment_method: saleRow.payment_method === 'Espèces' ? 'Espèces' : 'CB',
+    channel_id: saleRow.channel_id ? String(saleRow.channel_id) : payload.channel_id ?? null,
+    event_name: saleRow.event_name ? String(saleRow.event_name) : null,
+    sumup_transaction_id: saleRow.sumup_transaction_id
+      ? String(saleRow.sumup_transaction_id)
+      : null,
+    created_at: String(saleRow.created_at ?? new Date().toISOString()),
+    items: savedItems,
+  };
+}
+
+export async function deleteSale(client: SupabaseClient, id: string): Promise<void> {
+  const {error: itemsError} = await client.from('sale_items').delete().eq('sale_id', id);
+  if (itemsError) {
+    throw new Error(`Suppression des lignes impossible : ${itemsError.message}`);
+  }
+  const {error} = await client.from('sales').delete().eq('id', id);
+  if (error) {
+    throw new Error(`Suppression de la vente impossible : ${error.message}`);
+  }
+}
+
+export async function updateSalePaymentMethod(
+  client: SupabaseClient,
+  id: string,
+  paymentMethod: PaymentMethod
+): Promise<void> {
+  const {error} = await client
+    .from('sales')
+    .update({payment_method: paymentMethod})
+    .eq('id', id);
+  if (error) {
+    throw new Error(`Mise à jour du mode de paiement impossible : ${error.message}`);
+  }
+}
+
+export const SUPABASE_SCHEMA_SQL = `-- Schéma SQL Argos pour Supabase
+create table if not exists public.products (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  category text not null default 'Classiques',
+  format text not null default '',
+  cost_price numeric(10,2) not null default 0,
+  sale_price numeric(10,2) not null default 0,
+  stock integer not null default 0,
+  is_active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.channels (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  type text not null check (type in ('market', 'consignment', 'direct')) default 'market',
+  stand_fee numeric(10,2) not null default 0,
+  commission_rate numeric(5,2) not null default 0,
+  start_date date,
+  end_date date,
+  is_active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.consignment_items (
+  id uuid primary key default gen_random_uuid(),
+  channel_id uuid not null references public.channels(id) on delete cascade,
+  product_id uuid not null references public.products(id) on delete cascade,
+  quantity_deposited integer not null default 0,
+  quantity_sold integer not null default 0,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.sales (
+  id uuid primary key default gen_random_uuid(),
+  total_amount numeric(10,2) not null default 0,
+  total_cost numeric(10,2) not null default 0,
+  net_margin numeric(10,2) not null default 0,
+  payment_method text not null check (payment_method in ('CB', 'Espèces')),
+  channel_id uuid references public.channels(id) on delete set null,
+  event_name text,
+  sumup_transaction_id text unique,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.sale_items (
+  id uuid primary key default gen_random_uuid(),
+  sale_id uuid not null references public.sales(id) on delete cascade,
+  product_id uuid references public.products(id) on delete set null,
+  product_name text not null,
+  quantity integer not null default 1,
+  unit_price numeric(10,2) not null default 0,
+  unit_cost numeric(10,2) not null default 0
+);
+
+-- Politiques RLS simples (usage personnel avec clé anon — adaptez si multi-utilisateurs)
+alter table public.products enable row level security;
+alter table public.channels enable row level security;
+alter table public.consignment_items enable row level security;
+alter table public.sales enable row level security;
+alter table public.sale_items enable row level security;
+
+create policy "argos_products_all" on public.products for all using (true) with check (true);
+create policy "argos_channels_all" on public.channels for all using (true) with check (true);
+create policy "argos_consignment_items_all" on public.consignment_items for all using (true) with check (true);
+create policy "argos_sales_all" on public.sales for all using (true) with check (true);
+create policy "argos_sale_items_all" on public.sale_items for all using (true) with check (true);`;

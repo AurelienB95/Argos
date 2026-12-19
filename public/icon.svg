@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#0d0e11"/>
+  <rect x="24" y="24" width="464" height="464" rx="92" stroke="#d9a444" stroke-opacity="0.22" stroke-width="6"/>
+  <!-- Stylized candle vessel -->
+  <rect x="176" y="256" width="160" height="148" rx="22" fill="#1c1e24" stroke="#f2f1ee" stroke-opacity="0.18" stroke-width="10"/>
+  <line x1="256" y1="256" x2="256" y2="218" stroke="#f2f1ee" stroke-opacity="0.7" stroke-width="10" stroke-linecap="round"/>
+  <!-- Warm candle flame -->
+  <path d="M256 108C256 108 308 156 308 196C308 224.719 284.719 248 256 248C227.281 248 204 224.719 204 196C204 156 256 108 256 108Z" fill="#d9a444"/>
+  <path d="M256 154C256 154 282 180 282 200C282 214.359 270.359 226 256 226C241.641 226 230 214.359 230 200C230 180 256 154 256 154Z" fill="#fcf8ef"/>
+</svg>

@@ -1,0 +1,844 @@
+import {useMemo, useState} from 'react';
+import {
+  ArrowRight,
+  Banknote,
+  Check,
+  CreditCard,
+  LayoutGrid,
+  List,
+  Minus,
+  Plus,
+  ShoppingBag,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {
+  Channel,
+  ChannelInput,
+  NewSalePayload,
+  PaymentMethod,
+  Product,
+  Sale,
+  SalesViewMode,
+  TabId,
+} from '../../types';
+import {loadSalesViewMode, saveSalesViewMode} from '../../services/storage';
+import {
+  calculateCartTotals,
+  computeChannelLiveStats,
+  formatCurrency,
+  formatDateTime,
+  formatPercent,
+  getChannelTypeLabel,
+  resolveSaleChannel,
+} from '../../utils/analytics';
+import {ChannelSelector} from '../channels/ChannelSelector';
+import {ChannelModal} from '../channels/ChannelModal';
+import {ConfirmDialog} from '../common/ConfirmDialog';
+
+interface SalesViewProps {
+  products: Product[];
+  sales: Sale[];
+  channels: Channel[];
+  activeChannelId: string | null;
+  onSelectChannel: (channelId: string | null) => void;
+  onAddChannel: (input: ChannelInput) => Promise<Channel>;
+  onAddSale: (payload: NewSalePayload) => Promise<Sale>;
+  onDeleteSale: (id: string) => Promise<void>;
+  onNavigate: (tab: TabId) => void;
+}
+
+type PaymentFilter = 'all' | PaymentMethod;
+
+export function SalesView({
+  products,
+  sales,
+  channels,
+  activeChannelId,
+  onSelectChannel,
+  onAddChannel,
+  onAddSale,
+  onDeleteSale,
+  onNavigate,
+}: SalesViewProps) {
+  const activeProducts = useMemo(() => products.filter((p) => p.is_active), [products]);
+  const activeChannel = useMemo(
+    () => channels.find((c) => c.id === activeChannelId) ?? null,
+    [channels, activeChannelId]
+  );
+
+  const [isChannelModalOpen, setIsChannelModalOpen] = useState(false);
+  const [viewMode, setViewModeState] = useState<SalesViewMode>(() => loadSalesViewMode());
+  const [quickBusyKey, setQuickBusyKey] = useState<string | null>(null);
+
+  const [cart, setCart] = useState<Record<string, number>>({});
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CB');
+  const [eventName, setEventName] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const [historyFilter, setHistoryFilter] = useState<PaymentFilter>('all');
+  const [saleToDelete, setSaleToDelete] = useState<Sale | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  const channelLiveStats = useMemo(
+    () => computeChannelLiveStats(sales, activeChannel, channels),
+    [sales, activeChannel, channels]
+  );
+
+  function setViewMode(nextMode: SalesViewMode) {
+    setViewModeState(nextMode);
+    saveSalesViewMode(nextMode);
+  }
+
+  const cartEntries = useMemo(() => {
+    return Object.entries(cart)
+      .map(([productId, quantity]) => {
+        const product = activeProducts.find((p) => p.id === productId);
+        return product && quantity > 0 ? {product, quantity} : null;
+      })
+      .filter((entry): entry is {product: Product; quantity: number} => entry !== null);
+  }, [cart, activeProducts]);
+
+  const totals = useMemo(() => calculateCartTotals(cartEntries), [cartEntries]);
+
+  const recentEvents = useMemo(() => {
+    const set = new Set<string>();
+    channels.forEach((c) => set.add(c.name));
+    sales.forEach((s) => {
+      if (s.event_name?.trim()) set.add(s.event_name.trim());
+    });
+    return Array.from(set).slice(0, 10);
+  }, [channels, sales]);
+
+  const filteredHistory = useMemo(() => {
+    if (historyFilter === 'all') return sales.slice(0, 12);
+    return sales.filter((sale) => sale.payment_method === historyFilter).slice(0, 12);
+  }, [sales, historyFilter]);
+
+  function updateQty(productId: string, delta: number) {
+    setCart((prev) => {
+      const nextQty = Math.max(0, (prev[productId] ?? 0) + delta);
+      if (nextQty === 0) {
+        const copy = {...prev};
+        delete copy[productId];
+        return copy;
+      }
+      return {...prev, [productId]: nextQty};
+    });
+  }
+
+  function clearCart() {
+    setCart({});
+  }
+
+  async function handleRecordSale() {
+    if (cartEntries.length === 0) return;
+    setSubmitting(true);
+    setErrorBanner(null);
+    setFeedback(null);
+
+    const resolvedEventName = eventName.trim() || activeChannel?.name || null;
+
+    try {
+      const recorded = await onAddSale({
+        payment_method: paymentMethod,
+        channel_id: activeChannel?.id ?? null,
+        event_name: resolvedEventName,
+        items: cartEntries.map(({product, quantity}) => ({
+          product_id: product.id,
+          product_name: product.name,
+          quantity,
+          unit_price: product.sale_price,
+          unit_cost: product.cost_price,
+        })),
+      });
+      setCart({});
+      setFeedback(
+        `${recorded.pendingSync ? 'Vente mise en file hors-ligne' : 'Vente enregistrée'} (${formatCurrency(totals.revenue)} · ${paymentMethod}${
+          resolvedEventName ? ` · ${resolvedEventName}` : ''
+        }).`
+      );
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : 'Erreur lors de l’enregistrement de la vente.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleQuickSale(product: Product, method: PaymentMethod) {
+    const busyKey = `${product.id}:${method}`;
+    setQuickBusyKey(busyKey);
+    setErrorBanner(null);
+    setFeedback(null);
+
+    const resolvedEventName = eventName.trim() || activeChannel?.name || null;
+
+    try {
+      const recorded = await onAddSale({
+        payment_method: method,
+        channel_id: activeChannel?.id ?? null,
+        event_name: resolvedEventName,
+        items: [
+          {
+            product_id: product.id,
+            product_name: product.name,
+            quantity: 1,
+            unit_price: product.sale_price,
+            unit_cost: product.cost_price,
+          },
+        ],
+      });
+      setFeedback(
+        `${recorded.pendingSync ? 'Vente rapide en file hors-ligne' : 'Vente rapide'} : 1× ${product.name} · ${formatCurrency(product.sale_price)} · ${method}`
+      );
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : 'Erreur lors de l’encaissement rapide.'
+      );
+    } finally {
+      setQuickBusyKey(null);
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!saleToDelete) return;
+    setDeleting(true);
+    setErrorBanner(null);
+    try {
+      await onDeleteSale(saleToDelete.id);
+      setSaleToDelete(null);
+      setFeedback('Vente supprimée de l’historique.');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Suppression impossible.');
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Header + shortcut to Contrôle */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-stone-900 dark:text-stone-50">
+            Caisse
+          </h1>
+          <p className="mt-1.5 text-sm text-stone-600 dark:text-stone-400">
+            Sélection rapide, snapshot des prix et marges, rattachement au canal actif.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('control')}
+          className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl border border-stone-300 dark:border-white/15 bg-white dark:bg-[#14161b] text-sm font-medium text-stone-900 dark:text-stone-100 hover:bg-stone-100 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <span>Contrôle & SumUp</span>
+          <ArrowRight className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
+
+      {/* Active Channel Selector */}
+      <ChannelSelector
+        channels={channels}
+        activeChannelId={activeChannelId}
+        onSelectChannel={onSelectChannel}
+        onOpenCreateModal={() => setIsChannelModalOpen(true)}
+      />
+
+      {/* Real-time Active Channel Summary Strip */}
+      <section
+        aria-label={
+          activeChannel
+            ? `Totaux en direct pour ${activeChannel.name}`
+            : 'Totaux en direct'
+        }
+        className="rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b] grid grid-cols-2 sm:grid-cols-4 sm:divide-x divide-stone-200/80 dark:divide-white/[0.07]"
+      >
+        <div className="px-4 py-3.5 border-b border-r sm:border-b-0 sm:border-r-0 border-stone-200/80 dark:border-white/[0.07]">
+          <p className="text-[11px] font-medium text-stone-500 dark:text-stone-400">
+            CA {activeChannel ? 'canal' : 'total'}
+          </p>
+          <p className="mt-1 font-mono tabular-nums text-lg font-semibold text-amber-700 dark:text-amber-400">
+            {formatCurrency(channelLiveStats.revenue)}
+          </p>
+        </div>
+
+        <div className="px-4 py-3.5 border-b sm:border-b-0 border-stone-200/80 dark:border-white/[0.07]">
+          <p className="text-[11px] font-medium text-stone-500 dark:text-stone-400">CB</p>
+          <p className="mt-1 font-mono tabular-nums text-lg font-semibold text-stone-900 dark:text-stone-50">
+            {formatCurrency(channelLiveStats.cardTotal)}
+          </p>
+        </div>
+
+        <div className="px-4 py-3.5 border-r sm:border-r-0 border-stone-200/80 dark:border-white/[0.07]">
+          <p className="text-[11px] font-medium text-stone-500 dark:text-stone-400">Espèces</p>
+          <p className="mt-1 font-mono tabular-nums text-lg font-semibold text-stone-900 dark:text-stone-50">
+            {formatCurrency(channelLiveStats.cashTotal)}
+          </p>
+        </div>
+
+        <div className="px-4 py-3.5">
+          <p className="text-[11px] font-medium text-stone-500 dark:text-stone-400">Articles</p>
+          <p className="mt-1 font-mono tabular-nums text-lg font-semibold text-stone-900 dark:text-stone-50">
+            {channelLiveStats.itemCount}
+            <span className="ml-1.5 text-xs font-normal text-stone-500 dark:text-stone-400">
+              ({channelLiveStats.saleCount} ticket{channelLiveStats.saleCount > 1 ? 's' : ''})
+            </span>
+          </p>
+        </div>
+      </section>
+
+      {feedback && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-4 rounded-xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#14161b] px-4 py-3 text-sm text-stone-800 dark:text-stone-100"
+        >
+          <span className="flex items-center gap-2">
+            <Check className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+            {feedback}
+          </span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label="Fermer la confirmation"
+            className="text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {errorBanner && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-3 text-sm text-red-800 dark:text-red-200"
+        >
+          {errorBanner}
+        </div>
+      )}
+
+      {/* Register Split: Product Picker + Cart */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Product Picker */}
+        <section aria-labelledby="picker-heading" className="lg:col-span-7 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <h2
+              id="picker-heading"
+              className="text-sm font-semibold text-stone-700 dark:text-stone-300"
+            >
+              Articles actifs ({activeProducts.length})
+            </h2>
+
+            <div
+              role="group"
+              aria-label="Mode d'affichage des articles"
+              className="inline-flex p-1 rounded-xl bg-stone-200/70 dark:bg-white/[0.06] shrink-0"
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode('cards')}
+                aria-pressed={viewMode === 'cards'}
+                className={`min-h-[34px] px-2.5 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  viewMode === 'cards'
+                    ? 'bg-white text-stone-900 shadow-xs dark:bg-[#1e2128] dark:text-stone-50'
+                    : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Cartes</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                aria-pressed={viewMode === 'list'}
+                className={`min-h-[34px] px-2.5 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  viewMode === 'list'
+                    ? 'bg-white text-stone-900 shadow-xs dark:bg-[#1e2128] dark:text-stone-50'
+                    : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Liste</span>
+              </button>
+            </div>
+          </div>
+
+          {activeProducts.length === 0 ? (
+            <div className="rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b] p-8 text-center text-sm text-stone-500 dark:text-stone-400">
+              Aucun produit actif. Activez ou créez une bougie dans l’onglet Produits.
+            </div>
+          ) : viewMode === 'cards' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {activeProducts.map((product) => {
+                const qty = cart[product.id] ?? 0;
+                const busyCb = quickBusyKey === `${product.id}:CB`;
+                const busyCash = quickBusyKey === `${product.id}:Espèces`;
+                const isQuickBusy = quickBusyKey !== null;
+                return (
+                  <div
+                    key={product.id}
+                    className={`rounded-2xl border p-4 transition-colors flex flex-col justify-between gap-4 ${
+                      qty > 0
+                        ? 'border-amber-500/60 bg-amber-50/40 dark:bg-amber-500/[0.07]'
+                        : 'border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-stone-900 dark:text-stone-100 leading-snug">
+                          {product.name}
+                        </p>
+                        <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
+                          {product.format || product.category}
+                          <span aria-hidden="true"> · </span>
+                          <span className="tabular-nums">Stock {product.stock}</span>
+                        </p>
+                      </div>
+                      <p className="font-mono tabular-nums text-sm font-semibold text-stone-900 dark:text-stone-100 shrink-0">
+                        {formatCurrency(product.sale_price)}
+                      </p>
+                    </div>
+
+                    <div className="pt-3 border-t border-stone-200/70 dark:border-white/[0.06] space-y-2.5">
+                      {/* Direct Rush-Mode Buttons */}
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={isQuickBusy}
+                          onClick={() => void handleQuickSale(product, 'CB')}
+                          aria-label={`Vente rapide 1 ${product.name} en CB`}
+                          className="min-h-[40px] px-2.5 inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs font-semibold hover:bg-amber-500/20 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        >
+                          <CreditCard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>{busyCb ? '…' : '+1 CB'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isQuickBusy}
+                          onClick={() => void handleQuickSale(product, 'Espèces')}
+                          aria-label={`Vente rapide 1 ${product.name} en Espèces`}
+                          className="min-h-[40px] px-2.5 inline-flex items-center justify-center gap-1.5 rounded-xl border border-stone-300 dark:border-white/15 bg-stone-50 dark:bg-white/[0.04] text-stone-800 dark:text-stone-200 text-xs font-semibold hover:bg-stone-100 dark:hover:bg-white/[0.08] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        >
+                          <Banknote className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>{busyCash ? '…' : '+1 Esp.'}</span>
+                        </button>
+                      </div>
+
+                      {/* Classic Cart Qty */}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs text-stone-500 dark:text-stone-400">Panier</span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => updateQty(product.id, -1)}
+                            disabled={qty === 0}
+                            aria-label={`Retirer un ${product.name}`}
+                            className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#0d0e11] text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                          >
+                            <Minus className="h-4 w-4" aria-hidden="true" />
+                          </button>
+
+                          <span
+                            aria-label={`Quantité ${product.name}`}
+                            className="min-w-[1.75rem] text-center font-mono tabular-nums text-sm font-semibold text-stone-900 dark:text-stone-50"
+                          >
+                            {qty}
+                          </span>
+
+                          <button
+                            type="button"
+                            onClick={() => updateQty(product.id, 1)}
+                            aria-label={`Ajouter un ${product.name}`}
+                            className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl bg-stone-900 text-white dark:bg-amber-500 dark:text-stone-950 hover:opacity-90 cursor-pointer"
+                          >
+                            <Plus className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b] overflow-hidden divide-y divide-stone-200/70 dark:divide-white/[0.06]">
+              {activeProducts.map((product) => {
+                const qty = cart[product.id] ?? 0;
+                const busyCb = quickBusyKey === `${product.id}:CB`;
+                const busyCash = quickBusyKey === `${product.id}:Espèces`;
+                const isQuickBusy = quickBusyKey !== null;
+                return (
+                  <div
+                    key={product.id}
+                    className={`px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-colors ${
+                      qty > 0 ? 'bg-amber-50/40 dark:bg-amber-500/[0.07]' : ''
+                    }`}
+                  >
+                    <div className="flex items-baseline justify-between sm:justify-start gap-3 min-w-0 flex-1">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-stone-900 dark:text-stone-100 truncate">
+                          {product.name}
+                        </p>
+                        <p className="text-xs text-stone-500 dark:text-stone-400">
+                          {product.format || product.category}
+                          <span aria-hidden="true"> · </span>
+                          <span className="tabular-nums">Stock {product.stock}</span>
+                        </p>
+                      </div>
+                      <span className="font-mono tabular-nums text-sm font-semibold text-stone-900 dark:text-stone-100 shrink-0 sm:ml-auto sm:mr-2">
+                        {formatCurrency(product.sale_price)}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isQuickBusy}
+                          onClick={() => void handleQuickSale(product, 'CB')}
+                          aria-label={`Vente rapide 1 ${product.name} en CB`}
+                          className="min-h-[38px] px-2.5 inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs font-semibold hover:bg-amber-500/20 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        >
+                          <span>{busyCb ? '…' : '+1 CB'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isQuickBusy}
+                          onClick={() => void handleQuickSale(product, 'Espèces')}
+                          aria-label={`Vente rapide 1 ${product.name} en Espèces`}
+                          className="min-h-[38px] px-2.5 inline-flex items-center gap-1 rounded-lg border border-stone-300 dark:border-white/15 bg-stone-50 dark:bg-white/[0.04] text-stone-800 dark:text-stone-200 text-xs font-semibold hover:bg-stone-100 dark:hover:bg-white/[0.08] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        >
+                          <span>{busyCash ? '…' : '+1 Esp.'}</span>
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => updateQty(product.id, -1)}
+                          disabled={qty === 0}
+                          aria-label={`Retirer un ${product.name}`}
+                          className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-stone-200 dark:border-white/10 bg-white dark:bg-[#0d0e11] text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
+                        >
+                          <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                        <span
+                          aria-label={`Quantité ${product.name}`}
+                          className="min-w-[1.5rem] text-center font-mono tabular-nums text-sm font-semibold text-stone-900 dark:text-stone-50"
+                        >
+                          {qty}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => updateQty(product.id, 1)}
+                          aria-label={`Ajouter un ${product.name}`}
+                          className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg bg-stone-900 text-white dark:bg-amber-500 dark:text-stone-950 hover:opacity-90 cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Cart Summary */}
+        <section
+          aria-labelledby="cart-heading"
+          className="lg:col-span-5 lg:sticky lg:top-8 rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b] p-6 space-y-5"
+        >
+          <div className="flex items-center justify-between gap-4">
+            <h2
+              id="cart-heading"
+              className="text-base font-semibold text-stone-900 dark:text-stone-100 flex items-center gap-2"
+            >
+              <ShoppingBag className="h-4 w-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              <span>Panier en cours</span>
+            </h2>
+            {cartEntries.length > 0 && (
+              <button
+                type="button"
+                onClick={clearCart}
+                className="text-xs font-medium text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 cursor-pointer"
+              >
+                Vider
+              </button>
+            )}
+          </div>
+
+          {cartEntries.length === 0 ? (
+            <p className="py-5 text-sm text-stone-500 dark:text-stone-400 border-y border-stone-200/70 dark:border-white/[0.06]">
+              Sélectionnez des articles avec le bouton + pour composer une vente.
+            </p>
+          ) : (
+            <ul className="divide-y divide-stone-200/70 dark:divide-white/[0.06] border-y border-stone-200/70 dark:border-white/[0.06]">
+              {cartEntries.map(({product, quantity}) => (
+                <li key={product.id} className="py-3 flex items-center justify-between gap-3 text-sm">
+                  <div className="min-w-0">
+                    <p className="font-medium text-stone-900 dark:text-stone-100 truncate">
+                      {product.name}
+                    </p>
+                    <p className="text-xs font-mono tabular-nums text-stone-500 dark:text-stone-400">
+                      {quantity} × {formatCurrency(product.sale_price)}
+                    </p>
+                  </div>
+                  <span className="font-mono tabular-nums font-medium text-stone-900 dark:text-stone-100 shrink-0">
+                    {formatCurrency(product.sale_price * quantity)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {/* Payment method */}
+          <div className="space-y-2">
+            <span className="block text-xs font-medium text-stone-600 dark:text-stone-400">
+              Mode de paiement
+            </span>
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Mode de paiement">
+              <button
+                type="button"
+                onClick={() => setPaymentMethod('CB')}
+                aria-pressed={paymentMethod === 'CB'}
+                className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border text-sm font-medium transition-colors cursor-pointer ${
+                  paymentMethod === 'CB'
+                    ? 'border-amber-500 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                    : 'border-stone-200 dark:border-white/10 text-stone-600 dark:text-stone-400 hover:bg-stone-50 dark:hover:bg-white/[0.04]'
+                }`}
+              >
+                <CreditCard className="h-4 w-4" aria-hidden="true" />
+                <span>CB</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPaymentMethod('Espèces')}
+                aria-pressed={paymentMethod === 'Espèces'}
+                className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border text-sm font-medium transition-colors cursor-pointer ${
+                  paymentMethod === 'Espèces'
+                    ? 'border-amber-500 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                    : 'border-stone-200 dark:border-white/10 text-stone-600 dark:text-stone-400 hover:bg-stone-50 dark:hover:bg-white/[0.04]'
+                }`}
+              >
+                <Banknote className="h-4 w-4" aria-hidden="true" />
+                <span>Espèces</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Optional Event Name */}
+          <div>
+            <label
+              htmlFor="sale-event-name"
+              className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1.5"
+            >
+              Libellé / événement (optionnel)
+            </label>
+            <input
+              id="sale-event-name"
+              type="text"
+              list="argos-recent-events"
+              value={eventName}
+              onChange={(e) => setEventName(e.target.value)}
+              placeholder={
+                activeChannel ? `Par défaut : ${activeChannel.name}` : 'Ex. Marché de Noël, Boutique...'
+              }
+              className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+            />
+            <datalist id="argos-recent-events">
+              {recentEvents.map((evt) => (
+                <option key={evt} value={evt} />
+              ))}
+            </datalist>
+          </div>
+
+          {/* Totals */}
+          <div className="space-y-2 pt-2">
+            <div className="flex items-baseline justify-between">
+              <span className="text-sm text-stone-600 dark:text-stone-400">
+                Total ({totals.itemCount} article{totals.itemCount > 1 ? 's' : ''})
+              </span>
+              <span className="font-mono tabular-nums text-2xl font-semibold text-stone-900 dark:text-stone-50">
+                {formatCurrency(totals.revenue)}
+              </span>
+            </div>
+            <div className="flex items-baseline justify-between text-xs">
+              <span className="text-stone-500 dark:text-stone-400">Marge brute estimée</span>
+              <span className="font-mono tabular-nums font-medium text-amber-700 dark:text-amber-400">
+                {formatCurrency(totals.netMargin)} ({formatPercent(totals.marginRate)})
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={cartEntries.length === 0 || submitting}
+            onClick={() => void handleRecordSale()}
+            className="w-full min-h-[48px] rounded-xl bg-amber-500 text-stone-950 text-sm font-semibold hover:bg-amber-400 disabled:bg-stone-200 disabled:text-stone-500 dark:disabled:bg-white/[0.08] dark:disabled:text-stone-400 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            {submitting ? 'Enregistrement...' : 'Enregistrer la vente'}
+          </button>
+        </section>
+      </div>
+
+      {/* Recent Sales History */}
+      <section aria-labelledby="history-heading" className="space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <h2
+            id="history-heading"
+            className="text-lg font-semibold text-stone-900 dark:text-stone-100"
+          >
+            Dernières ventes
+          </h2>
+
+          <div
+            role="group"
+            aria-label="Filtrer l'historique par mode de paiement"
+            className="inline-flex p-1 rounded-xl bg-stone-200/70 dark:bg-white/[0.06] self-start sm:self-auto"
+          >
+            {(['all', 'CB', 'Espèces'] as const).map((option) => {
+              const active = historyFilter === option;
+              return (
+                <button
+                  key={option}
+                  type="button"
+                  onClick={() => setHistoryFilter(option)}
+                  aria-pressed={active}
+                  className={`min-h-[36px] px-3.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'bg-white text-stone-900 shadow-xs dark:bg-[#1e2128] dark:text-stone-50'
+                      : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
+                  }`}
+                >
+                  {option === 'all' ? 'Toutes' : option}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b] overflow-hidden">
+          {filteredHistory.length === 0 ? (
+            <div className="p-8 text-center text-sm text-stone-500 dark:text-stone-400">
+              Aucune vente correspondant à ce filtre.
+            </div>
+          ) : (
+            <ul className="divide-y divide-stone-200/70 dark:divide-white/[0.06]">
+              {filteredHistory.map((sale) => {
+                const channel = resolveSaleChannel(sale, channels);
+                const itemsSummary = sale.items
+                  .map((i) => `${i.quantity}× ${i.product_name}`)
+                  .join(', ');
+                return (
+                  <li
+                    key={sale.id}
+                    className="p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-medium text-stone-900 dark:text-stone-100">
+                        <span>{channel?.name || sale.event_name || 'Vente directe'}</span>
+                        {channel && (
+                          <>
+                            <span className="text-stone-400 font-normal" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="text-xs font-normal text-stone-500 dark:text-stone-400">
+                              {getChannelTypeLabel(channel.type)}
+                            </span>
+                          </>
+                        )}
+                        <span className="text-stone-400 font-normal" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="text-xs font-medium text-amber-700 dark:text-amber-400">
+                          {sale.payment_method}
+                        </span>
+                        {sale.sumup_transaction_id && (
+                          <>
+                            <span className="text-stone-400 font-normal" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="text-xs font-mono text-stone-500 dark:text-stone-400">
+                              SumUp {sale.sumup_transaction_id}
+                            </span>
+                          </>
+                        )}
+                        {sale.pendingSync && (
+                          <>
+                            <span className="text-stone-400 font-normal" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="text-xs font-medium text-amber-700 dark:text-amber-400">
+                              En attente de synchro
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-xs text-stone-500 dark:text-stone-400">
+                        {formatDateTime(sale.created_at)}
+                        {itemsSummary ? ` · ${itemsSummary}` : ''}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
+                      <div className="text-left sm:text-right">
+                        <p className="font-mono tabular-nums text-sm font-semibold text-stone-900 dark:text-stone-100">
+                          {formatCurrency(sale.total_amount)}
+                        </p>
+                        <p className="font-mono tabular-nums text-xs text-stone-500 dark:text-stone-400">
+                          Marge {formatCurrency(sale.net_margin)}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setSaleToDelete(sale)}
+                        aria-label={`Supprimer la vente du ${formatDateTime(sale.created_at)}`}
+                        className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-stone-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </section>
+
+      <ChannelModal
+        open={isChannelModalOpen}
+        onClose={() => setIsChannelModalOpen(false)}
+        onCreate={onAddChannel}
+      />
+
+      <ConfirmDialog
+        open={Boolean(saleToDelete)}
+        title="Supprimer cette vente ?"
+        description={
+          saleToDelete
+            ? `La vente du ${formatDateTime(saleToDelete.created_at)} d’un montant de ${formatCurrency(saleToDelete.total_amount)} (${saleToDelete.payment_method}) sera définitivement supprimée.`
+            : ''
+        }
+        confirmLabel="Supprimer"
+        cancelLabel="Annuler"
+        destructive
+        busy={deleting}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => {
+          if (!deleting) setSaleToDelete(null);
+        }}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,728 @@
+import type {
+  CartEntry,
+  Channel,
+  ChannelLiveStats,
+  ChannelType,
+  DashboardStats,
+  HourlySalesPoint,
+  PeriodFilter,
+  QueuedSale,
+  ReconciliationSummary,
+  Sale,
+  SumUpDiscrepancy,
+  SumUpTransactionRaw,
+} from '../types';
+
+export function roundCurrency(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+export function formatCurrency(value: number): string {
+  return new Intl.NumberFormat('fr-FR', {
+    style: 'currency',
+    currency: 'EUR',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number.isFinite(value) ? value : 0);
+}
+
+export function formatPercent(value: number, digits = 1): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  return `${new Intl.NumberFormat('fr-FR', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(safe)} %`;
+}
+
+export function formatDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  return new Intl.DateTimeFormat('fr-FR', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
+
+export function formatDateShort(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  return new Intl.DateTimeFormat('fr-FR', {
+    day: '2-digit',
+    month: 'short',
+  }).format(date);
+}
+
+export function getChannelTypeLabel(type: ChannelType): string {
+  switch (type) {
+    case 'market':
+      return 'Marché';
+    case 'consignment':
+      return 'Dépôt-vente';
+    case 'direct':
+      return 'Direct';
+  }
+}
+
+export function resolveSaleChannel(sale: Sale, channels: Channel[]): Channel | null {
+  if (channels.length === 0) return null;
+  if (sale.channel_id) {
+    const byId = channels.find((c) => c.id === sale.channel_id);
+    if (byId) return byId;
+  }
+  const eventLabel = sale.event_name?.trim().toLowerCase();
+  if (eventLabel) {
+    const byName = channels.find((c) => c.name.trim().toLowerCase() === eventLabel);
+    if (byName) return byName;
+  }
+  return null;
+}
+
+export function formatChannelDateRange(channel: Pick<Channel, 'start_date' | 'end_date'>): string {
+  if (!channel.start_date && !channel.end_date) return '';
+  if (channel.start_date && channel.end_date && channel.start_date !== channel.end_date) {
+    return `${formatDateShort(channel.start_date)} – ${formatDateShort(channel.end_date)}`;
+  }
+  return formatDateShort((channel.start_date || channel.end_date) as string);
+}
+
+export interface UnitMargin {
+  amount: number;
+  rate: number;
+}
+
+export function calculateUnitMargin(salePrice: number, costPrice: number): UnitMargin {
+  const safeSale = Number.isFinite(salePrice) ? salePrice : 0;
+  const safeCost = Number.isFinite(costPrice) ? costPrice : 0;
+  const amount = roundCurrency(safeSale - safeCost);
+  const rate = safeSale > 0 ? roundCurrency((amount / safeSale) * 100) : 0;
+  return {amount, rate};
+}
+
+export interface CartTotals {
+  itemCount: number;
+  revenue: number;
+  cost: number;
+  netMargin: number;
+  marginRate: number;
+}
+
+export function calculateCartTotals(entries: CartEntry[]): CartTotals {
+  let itemCount = 0;
+  let revenue = 0;
+  let cost = 0;
+
+  for (const entry of entries) {
+    if (entry.quantity <= 0) continue;
+    itemCount += entry.quantity;
+    revenue += entry.product.sale_price * entry.quantity;
+    cost += entry.product.cost_price * entry.quantity;
+  }
+
+  const roundedRevenue = roundCurrency(revenue);
+  const roundedCost = roundCurrency(cost);
+  const netMargin = roundCurrency(roundedRevenue - roundedCost);
+  const marginRate = roundedRevenue > 0 ? roundCurrency((netMargin / roundedRevenue) * 100) : 0;
+
+  return {
+    itemCount,
+    revenue: roundedRevenue,
+    cost: roundedCost,
+    netMargin,
+    marginRate,
+  };
+}
+
+export function filterSalesByPeriod(
+  sales: Sale[],
+  period: PeriodFilter,
+  referenceDate: Date = new Date()
+): Sale[] {
+  if (period === 'all') return sales;
+
+  const start = new Date(referenceDate);
+  if (period === 'today') {
+    start.setHours(0, 0, 0, 0);
+  } else if (period === '7d') {
+    start.setHours(0, 0, 0, 0);
+    start.setDate(start.getDate() - 6);
+  } else if (period === 'month') {
+    start.setDate(1);
+    start.setHours(0, 0, 0, 0);
+  }
+
+  const startMs = start.getTime();
+  return sales.filter((sale) => {
+    const saleMs = new Date(sale.created_at).getTime();
+    return Number.isFinite(saleMs) && saleMs >= startMs;
+  });
+}
+
+export function computeDashboardStats(
+  sales: Sale[],
+  channels: Channel[] = [],
+  options?: {selectedChannelId?: string | 'all'}
+): DashboardStats {
+  let revenue = 0;
+  let totalCost = 0;
+  let grossMargin = 0;
+  let commissionsTotal = 0;
+  let cardAmount = 0;
+  let cardCount = 0;
+  let cashAmount = 0;
+  let cashCount = 0;
+
+  const appliedStandFeeChannelIds = new Set<string>();
+  let standFeesTotal = 0;
+
+  const productMap = new Map<
+    string,
+    {key: string; name: string; quantity: number; revenue: number; margin: number}
+  >();
+  const eventMap = new Map<
+    string,
+    {
+      name: string;
+      channelId: string | null;
+      channelType: ChannelType | null;
+      saleCount: number;
+      revenue: number;
+      grossMargin: number;
+      standFee: number;
+      commission: number;
+      margin: number;
+    }
+  >();
+
+  for (const sale of sales) {
+    const saleRev = Number.isFinite(sale.total_amount) ? sale.total_amount : 0;
+    const saleCost = Number.isFinite(sale.total_cost) ? sale.total_cost : 0;
+    const saleGross = Number.isFinite(sale.net_margin) ? sale.net_margin : saleRev - saleCost;
+
+    const channel = resolveSaleChannel(sale, channels);
+    const saleCommission =
+      channel && channel.type === 'consignment' && channel.commission_rate > 0
+        ? roundCurrency(saleRev * (channel.commission_rate / 100))
+        : 0;
+
+    revenue += saleRev;
+    totalCost += saleCost;
+    grossMargin += saleGross;
+    commissionsTotal += saleCommission;
+
+    if (sale.payment_method === 'CB') {
+      cardAmount += saleRev;
+      cardCount += 1;
+    } else {
+      cashAmount += saleRev;
+      cashCount += 1;
+    }
+
+    const eventLabel = channel?.name || sale.event_name?.trim() || 'Direct';
+    const existingEvent = eventMap.get(eventLabel) || {
+      name: eventLabel,
+      channelId: channel?.id ?? null,
+      channelType: channel?.type ?? null,
+      saleCount: 0,
+      revenue: 0,
+      grossMargin: 0,
+      standFee: 0,
+      commission: 0,
+      margin: 0,
+    };
+
+    if (
+      channel &&
+      channel.type === 'market' &&
+      channel.stand_fee > 0 &&
+      !appliedStandFeeChannelIds.has(channel.id)
+    ) {
+      appliedStandFeeChannelIds.add(channel.id);
+      const fee = roundCurrency(channel.stand_fee);
+      standFeesTotal += fee;
+      existingEvent.standFee = fee;
+    }
+
+    existingEvent.saleCount += 1;
+    existingEvent.revenue = roundCurrency(existingEvent.revenue + saleRev);
+    existingEvent.grossMargin = roundCurrency(existingEvent.grossMargin + saleGross);
+    existingEvent.commission = roundCurrency(existingEvent.commission + saleCommission);
+    existingEvent.margin = roundCurrency(
+      existingEvent.grossMargin - existingEvent.standFee - existingEvent.commission
+    );
+    eventMap.set(eventLabel, existingEvent);
+
+    for (const item of sale.items ?? []) {
+      const key = item.product_id || `name:${item.product_name.toLowerCase().trim()}`;
+      const existing = productMap.get(key) || {
+        key,
+        name: item.product_name,
+        quantity: 0,
+        revenue: 0,
+        margin: 0,
+      };
+      const itemRev = item.unit_price * item.quantity;
+      const itemCost = item.unit_cost * item.quantity;
+      existing.quantity += item.quantity;
+      existing.revenue = roundCurrency(existing.revenue + itemRev);
+      existing.margin = roundCurrency(existing.margin + (itemRev - itemCost));
+      productMap.set(key, existing);
+    }
+  }
+
+  // If a specific market channel is selected even with 0 sales, still surface its stand fee
+  const selectedChannelId = options?.selectedChannelId;
+  if (selectedChannelId && selectedChannelId !== 'all') {
+    const selected = channels.find((c) => c.id === selectedChannelId);
+    if (
+      selected &&
+      selected.type === 'market' &&
+      selected.stand_fee > 0 &&
+      !appliedStandFeeChannelIds.has(selected.id)
+    ) {
+      appliedStandFeeChannelIds.add(selected.id);
+      standFeesTotal += roundCurrency(selected.stand_fee);
+    }
+  }
+
+  const roundedRevenue = roundCurrency(revenue);
+  const roundedCost = roundCurrency(totalCost);
+  const roundedGrossMargin = roundCurrency(grossMargin);
+  const roundedStandFees = roundCurrency(standFeesTotal);
+  const roundedCommissions = roundCurrency(commissionsTotal);
+  const netMargin = roundCurrency(roundedGrossMargin - roundedStandFees - roundedCommissions);
+
+  const grossMarginRate =
+    roundedRevenue > 0 ? roundCurrency((roundedGrossMargin / roundedRevenue) * 100) : 0;
+  const marginRate = roundedRevenue > 0 ? roundCurrency((netMargin / roundedRevenue) * 100) : 0;
+  const saleCount = sales.length;
+  const averageBasket = saleCount > 0 ? roundCurrency(roundedRevenue / saleCount) : 0;
+
+  const roundedCard = roundCurrency(cardAmount);
+  const roundedCash = roundCurrency(cashAmount);
+  const cardPercent = roundedRevenue > 0 ? roundCurrency((roundedCard / roundedRevenue) * 100) : 0;
+  const cashPercent = roundedRevenue > 0 ? roundCurrency(100 - cardPercent) : 0;
+
+  const topProducts = Array.from(productMap.values())
+    .sort((a, b) => b.revenue - a.revenue || b.quantity - a.quantity)
+    .slice(0, 6);
+
+  const eventBreakdown = Array.from(eventMap.values())
+    .sort((a, b) => b.revenue - a.revenue)
+    .slice(0, 6);
+
+  return {
+    revenue: roundedRevenue,
+    totalCost: roundedCost,
+    grossMargin: roundedGrossMargin,
+    grossMarginRate,
+    standFeesTotal: roundedStandFees,
+    commissionsTotal: roundedCommissions,
+    netMargin,
+    marginRate,
+    saleCount,
+    averageBasket,
+    cardAmount: roundedCard,
+    cardCount,
+    cardPercent,
+    cashAmount: roundedCash,
+    cashCount,
+    cashPercent,
+    topProducts,
+    eventBreakdown,
+  };
+}
+
+export function computeReconciliation(sales: Sale[]): ReconciliationSummary {
+  let cardTotal = 0;
+  let cardCount = 0;
+  let sumupCardTotal = 0;
+  let sumupCardCount = 0;
+  let manualCardTotal = 0;
+  let manualCardCount = 0;
+  let cashTotal = 0;
+  let cashCount = 0;
+
+  for (const sale of sales) {
+    const amount = Number.isFinite(sale.total_amount) ? sale.total_amount : 0;
+    if (sale.payment_method === 'CB') {
+      cardTotal += amount;
+      cardCount += 1;
+      if (sale.sumup_transaction_id?.trim()) {
+        sumupCardTotal += amount;
+        sumupCardCount += 1;
+      } else {
+        manualCardTotal += amount;
+        manualCardCount += 1;
+      }
+    } else {
+      cashTotal += amount;
+      cashCount += 1;
+    }
+  }
+
+  return {
+    totalAmount: roundCurrency(cardTotal + cashTotal),
+    saleCount: sales.length,
+    cardTotal: roundCurrency(cardTotal),
+    cardCount,
+    sumupCardTotal: roundCurrency(sumupCardTotal),
+    sumupCardCount,
+    manualCardTotal: roundCurrency(manualCardTotal),
+    manualCardCount,
+    cashTotal: roundCurrency(cashTotal),
+    cashCount,
+  };
+}
+
+export interface ParsedSumUpResult {
+  toImport: Array<{
+    sumup_transaction_id: string;
+    amount: number;
+    created_at: string;
+    label: string;
+  }>;
+  duplicates: number;
+  ignored: number;
+}
+
+export function filterNewSumUpTransactions(
+  transactions: SumUpTransactionRaw[],
+  existingSumUpIds: Set<string>
+): ParsedSumUpResult {
+  const seenInBatch = new Set<string>();
+  const toImport: ParsedSumUpResult['toImport'] = [];
+  let duplicates = 0;
+  let ignored = 0;
+
+  for (const tx of transactions) {
+    const txId = (tx.transaction_code || tx.id || '').trim();
+    const status = (tx.status || '').toUpperCase();
+    const amount = typeof tx.amount === 'number' ? roundCurrency(tx.amount) : NaN;
+
+    if (!txId || !Number.isFinite(amount) || amount <= 0) {
+      ignored += 1;
+      continue;
+    }
+
+    if (status && status !== 'SUCCESSFUL' && status !== 'PAID' && status !== 'COMPLETED') {
+      ignored += 1;
+      continue;
+    }
+
+    if (existingSumUpIds.has(txId) || seenInBatch.has(txId)) {
+      duplicates += 1;
+      continue;
+    }
+
+    seenInBatch.add(txId);
+    const parsedDate = tx.timestamp ? new Date(tx.timestamp) : new Date();
+    const iso = Number.isNaN(parsedDate.getTime()) ? new Date().toISOString() : parsedDate.toISOString();
+
+    toImport.push({
+      sumup_transaction_id: txId,
+      amount,
+      created_at: iso,
+      label: tx.product_summary?.trim() || 'Paiement SumUp',
+    });
+  }
+
+  return {toImport, duplicates, ignored};
+}
+
+export interface ReconcileSumUpOptions {
+  toleranceMs?: number;
+  ignoredIds?: Set<string>;
+}
+
+export interface ReconcileSumUpOutput {
+  matchedExact: number;
+  matchedFuzzy: number;
+  ignored: number;
+  discrepancies: SumUpDiscrepancy[];
+}
+
+export function reconcileSumUpTransactions(
+  transactions: SumUpTransactionRaw[],
+  existingSales: Sale[],
+  options: ReconcileSumUpOptions = {}
+): ReconcileSumUpOutput {
+  const toleranceMs = options.toleranceMs ?? 5 * 60 * 1000;
+  const ignoredIds = options.ignoredIds ?? new Set<string>();
+
+  const seenTxIds = new Set<string>();
+  const validTxs: Array<{
+    txId: string;
+    amount: number;
+    created_at: string;
+    timeMs: number;
+    label: string;
+  }> = [];
+  let ignored = 0;
+
+  for (const tx of transactions) {
+    const txId = (tx.transaction_code || tx.id || '').trim();
+    const status = (tx.status || '').toUpperCase();
+    const amount = typeof tx.amount === 'number' ? roundCurrency(tx.amount) : NaN;
+
+    if (!txId || !Number.isFinite(amount) || amount <= 0) {
+      ignored += 1;
+      continue;
+    }
+
+    if (status && status !== 'SUCCESSFUL' && status !== 'PAID' && status !== 'COMPLETED') {
+      ignored += 1;
+      continue;
+    }
+
+    if (seenTxIds.has(txId)) {
+      continue;
+    }
+    seenTxIds.add(txId);
+
+    const parsedDate = tx.timestamp ? new Date(tx.timestamp) : new Date();
+    const validDate = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+
+    validTxs.push({
+      txId,
+      amount,
+      created_at: validDate.toISOString(),
+      timeMs: validDate.getTime(),
+      label: tx.product_summary?.trim() || 'Paiement SumUp',
+    });
+  }
+
+  // Only inspect Argos CB sales inside the fetched SumUp window (minus tolerance)
+  // so older historical sales aren't flagged as missing from a paginated SumUp fetch.
+  const oldestTxMs =
+    validTxs.length > 0 ? Math.min(...validTxs.map((t) => t.timeMs)) : null;
+
+  const cbSales = existingSales.filter((sale) => {
+    if (sale.payment_method !== 'CB') return false;
+    if (sale.pendingSync) return false;
+    if (oldestTxMs === null) return false;
+    const saleMs = new Date(sale.created_at).getTime();
+    return Number.isFinite(saleMs) && saleMs >= oldestTxMs - toleranceMs;
+  });
+
+  const matchedTxIds = new Set<string>();
+  const matchedSaleIds = new Set<string>();
+  let matchedExact = 0;
+  let matchedFuzzy = 0;
+
+  // Pass 1: exact sumup_transaction_id match
+  for (const tx of validTxs) {
+    const exactSale = cbSales.find(
+      (sale) =>
+        !matchedSaleIds.has(sale.id) &&
+        sale.sumup_transaction_id?.trim() === tx.txId
+    );
+    if (exactSale) {
+      matchedTxIds.add(tx.txId);
+      matchedSaleIds.add(exactSale.id);
+      matchedExact += 1;
+    }
+  }
+
+  // Pass 2: greedy 1-to-1 fuzzy match on same amount + closest time within ± toleranceMs
+  const candidatePairs: Array<{txId: string; saleId: string; deltaMs: number}> = [];
+  for (const tx of validTxs) {
+    if (matchedTxIds.has(tx.txId)) continue;
+    for (const sale of cbSales) {
+      if (matchedSaleIds.has(sale.id)) continue;
+      // Do not fuzzy-match a sale that is already explicitly bound to another SumUp ID
+      if (sale.sumup_transaction_id?.trim()) continue;
+      const saleAmount = roundCurrency(Number.isFinite(sale.total_amount) ? sale.total_amount : 0);
+      if (Math.abs(tx.amount - saleAmount) >= 0.005) continue;
+      const saleMs = new Date(sale.created_at).getTime();
+      const deltaMs = Math.abs(tx.timeMs - saleMs);
+      if (deltaMs <= toleranceMs) {
+        candidatePairs.push({txId: tx.txId, saleId: sale.id, deltaMs});
+      }
+    }
+  }
+
+  candidatePairs.sort((a, b) => a.deltaMs - b.deltaMs);
+  for (const pair of candidatePairs) {
+    if (matchedTxIds.has(pair.txId) || matchedSaleIds.has(pair.saleId)) continue;
+    matchedTxIds.add(pair.txId);
+    matchedSaleIds.add(pair.saleId);
+    matchedFuzzy += 1;
+  }
+
+  const discrepancies: SumUpDiscrepancy[] = [];
+
+  for (const tx of validTxs) {
+    if (matchedTxIds.has(tx.txId)) continue;
+    const id = `missing:${tx.txId}`;
+    if (ignoredIds.has(id)) continue;
+    discrepancies.push({
+      id,
+      type: 'missing_in_argos',
+      amount: tx.amount,
+      created_at: tx.created_at,
+      sumup_transaction_id: tx.txId,
+      sale_id: null,
+      channel_id: null,
+      event_name: 'Import SumUp',
+      label: tx.label,
+    });
+  }
+
+  for (const sale of cbSales) {
+    if (matchedSaleIds.has(sale.id)) continue;
+    const id = `extra:${sale.id}`;
+    if (ignoredIds.has(id)) continue;
+    const itemsSummary = sale.items.map((i) => `${i.quantity}× ${i.product_name}`).join(', ');
+    discrepancies.push({
+      id,
+      type: 'extra_in_argos',
+      amount: roundCurrency(sale.total_amount),
+      created_at: sale.created_at,
+      sumup_transaction_id: sale.sumup_transaction_id ?? null,
+      sale_id: sale.id,
+      channel_id: sale.channel_id ?? null,
+      event_name: sale.event_name ?? null,
+      label: sale.event_name?.trim() || 'Vente CB Argos',
+      itemsSummary: itemsSummary || undefined,
+    });
+  }
+
+  discrepancies.sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  );
+
+  return {matchedExact, matchedFuzzy, ignored, discrepancies};
+}
+
+export function generateUUID(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  // RFC4122 v4 fallback
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (char) => {
+    const rand = (Math.random() * 16) | 0;
+    const value = char === 'x' ? rand : (rand & 0x3) | 0x8;
+    return value.toString(16);
+  });
+}
+
+export function computeChannelLiveStats(
+  sales: Sale[],
+  activeChannel: Channel | null,
+  allChannels: Channel[] = []
+): ChannelLiveStats {
+  let revenue = 0;
+  let cardTotal = 0;
+  let cashTotal = 0;
+  let itemCount = 0;
+  let saleCount = 0;
+
+  for (const sale of sales) {
+    if (activeChannel) {
+      const resolved = resolveSaleChannel(sale, allChannels);
+      const matchesById = sale.channel_id === activeChannel.id || resolved?.id === activeChannel.id;
+      const matchesByName =
+        !sale.channel_id &&
+        sale.event_name?.trim().toLowerCase() === activeChannel.name.trim().toLowerCase();
+      if (!matchesById && !matchesByName) continue;
+    }
+
+    const amount = Number.isFinite(sale.total_amount) ? sale.total_amount : 0;
+    revenue += amount;
+    saleCount += 1;
+
+    if (sale.payment_method === 'CB') {
+      cardTotal += amount;
+    } else {
+      cashTotal += amount;
+    }
+
+    for (const item of sale.items ?? []) {
+      itemCount += Number.isFinite(item.quantity) ? item.quantity : 0;
+    }
+  }
+
+  return {
+    revenue: roundCurrency(revenue),
+    cardTotal: roundCurrency(cardTotal),
+    cashTotal: roundCurrency(cashTotal),
+    itemCount,
+    saleCount,
+  };
+}
+
+export function computeHourlySalesSeries(sales: Sale[]): HourlySalesPoint[] {
+  const byHour = new Map<number, {revenue: number; saleCount: number}>();
+  let minHour = 23;
+  let maxHour = 0;
+
+  for (const sale of sales) {
+    const date = new Date(sale.created_at);
+    if (Number.isNaN(date.getTime())) continue;
+    const hour = date.getHours();
+    minHour = Math.min(minHour, hour);
+    maxHour = Math.max(maxHour, hour);
+
+    const existing = byHour.get(hour) || {revenue: 0, saleCount: 0};
+    existing.revenue = roundCurrency(existing.revenue + (Number.isFinite(sale.total_amount) ? sale.total_amount : 0));
+    existing.saleCount += 1;
+    byHour.set(hour, existing);
+  }
+
+  if (byHour.size === 0) {
+    return [];
+  }
+
+  const start = Math.max(0, Math.min(minHour, 9));
+  const end = Math.min(23, Math.max(maxHour, 18));
+
+  const points: HourlySalesPoint[] = [];
+  let cumulative = 0;
+  for (let h = start; h <= end; h += 1) {
+    const bucket = byHour.get(h) || {revenue: 0, saleCount: 0};
+    cumulative = roundCurrency(cumulative + bucket.revenue);
+    points.push({
+      hour: h,
+      hourLabel: `${String(h).padStart(2, '0')}h`,
+      revenue: bucket.revenue,
+      cumulativeRevenue: cumulative,
+      saleCount: bucket.saleCount,
+    });
+  }
+
+  return points;
+}
+
+export function mergeSalesWithQueue(sales: Sale[], queue: QueuedSale[]): Sale[] {
+  const existingIds = new Set(sales.map((s) => s.id));
+  const pendingSales: Sale[] = [];
+
+  for (const item of queue) {
+    if (existingIds.has(item.id)) continue;
+    pendingSales.push({...item.sale, pendingSync: true});
+  }
+
+  if (pendingSales.length === 0) return sales;
+
+  return [...pendingSales, ...sales].sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  );
+}
+
+export function isValidSupabaseUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function normalizeProductCategory(category: string): string {
+  const trimmed = category.trim();
+  return trimmed || 'Classiques';
+}

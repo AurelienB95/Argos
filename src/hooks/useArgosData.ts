@@ -1,0 +1,613 @@
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import type {
+  ArgosSettings,
+  Channel,
+  ChannelInput,
+  NewSalePayload,
+  PaymentMethod,
+  Product,
+  ProductInput,
+  QueuedSale,
+  Sale,
+  SaleItem,
+} from '../types';
+import {
+  generateLocalId,
+  loadActiveChannelId,
+  loadLocalChannels,
+  loadLocalProducts,
+  loadLocalSales,
+  loadOfflineQueue,
+  resetLocalDemoData,
+  saveActiveChannelId,
+  saveLocalChannels,
+  saveLocalProducts,
+  saveLocalSales,
+  saveOfflineQueue,
+} from '../services/storage';
+import {
+  createChannel as sbCreateChannel,
+  createProduct as sbCreateProduct,
+  createSale as sbCreateSale,
+  deleteChannel as sbDeleteChannel,
+  deleteProduct as sbDeleteProduct,
+  deleteSale as sbDeleteSale,
+  fetchChannels as sbFetchChannels,
+  fetchProducts as sbFetchProducts,
+  fetchSales as sbFetchSales,
+  getSupabaseClient,
+  isSupabaseConfigured,
+  updateChannel as sbUpdateChannel,
+  updateProduct as sbUpdateProduct,
+  updateSalePaymentMethod as sbUpdateSalePaymentMethod,
+} from '../services/supabase';
+import {generateUUID, mergeSalesWithQueue, roundCurrency} from '../utils/analytics';
+
+export type DataSourceMode = 'local' | 'supabase';
+
+export function useArgosData(settings: ArgosSettings) {
+  const usingSupabase = useMemo(() => isSupabaseConfigured(settings), [settings]);
+  const mode: DataSourceMode = usingSupabase ? 'supabase' : 'local';
+
+  const [products, setProducts] = useState<Product[]>(() =>
+    usingSupabase ? [] : loadLocalProducts()
+  );
+  const [sales, setSales] = useState<Sale[]>(() => (usingSupabase ? [] : loadLocalSales()));
+  const [offlineQueue, setOfflineQueue] = useState<QueuedSale[]>(() => loadOfflineQueue());
+  const [isSyncingQueue, setIsSyncingQueue] = useState(false);
+  const syncingRef = useRef(false);
+  const [channels, setChannels] = useState<Channel[]>(() =>
+    usingSupabase ? [] : loadLocalChannels()
+  );
+  const [activeChannelId, setActiveChannelIdState] = useState<string | null>(() =>
+    loadActiveChannelId()
+  );
+  const [loading, setLoading] = useState(usingSupabase);
+  const [error, setError] = useState<string | null>(null);
+
+  const setActiveChannelId = useCallback((channelId: string | null) => {
+    setActiveChannelIdState(channelId);
+    saveActiveChannelId(channelId);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    setError(null);
+    if (!usingSupabase) {
+      const localProducts = loadLocalProducts();
+      const localSales = loadLocalSales();
+      const localChannels = loadLocalChannels();
+      setProducts(localProducts);
+      setSales(localSales);
+      setChannels(localChannels);
+      setLoading(false);
+      return;
+    }
+
+    const client = getSupabaseClient(settings);
+    if (!client) {
+      setError('Configuration Supabase invalide.');
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const [fetchedProducts, fetchedSales, fetchedChannels] = await Promise.all([
+        sbFetchProducts(client),
+        sbFetchSales(client),
+        sbFetchChannels(client),
+      ]);
+      setProducts(fetchedProducts);
+      setSales(fetchedSales);
+      setChannels(fetchedChannels);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erreur lors du chargement Supabase.');
+    } finally {
+      setLoading(false);
+    }
+  }, [settings, usingSupabase]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const syncOfflineQueue = useCallback(async () => {
+    if (!usingSupabase || syncingRef.current) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    const currentQueue = loadOfflineQueue();
+    if (currentQueue.length === 0) return;
+
+    const client = getSupabaseClient(settings);
+    if (!client) return;
+
+    syncingRef.current = true;
+    setIsSyncingQueue(true);
+
+    const remaining: QueuedSale[] = [];
+    const syncedSales: Sale[] = [];
+
+    try {
+      for (const item of currentQueue) {
+        try {
+          const synced = await sbCreateSale(client, {...item.payload, id: item.id}, products);
+          syncedSales.push(synced);
+        } catch (err) {
+          remaining.push({
+            ...item,
+            attempts: item.attempts + 1,
+            lastError: err instanceof Error ? err.message : 'Erreur de synchronisation',
+          });
+        }
+      }
+
+      saveOfflineQueue(remaining);
+      setOfflineQueue(remaining);
+
+      if (syncedSales.length > 0) {
+        setSales((prev) => {
+          const byId = new Map(prev.map((s) => [s.id, s]));
+          for (const sale of syncedSales) {
+            byId.set(sale.id, sale);
+          }
+          return Array.from(byId.values()).sort(
+            (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+          );
+        });
+      }
+    } finally {
+      syncingRef.current = false;
+      setIsSyncingQueue(false);
+    }
+  }, [products, settings, usingSupabase]);
+
+  // Auto-replay queued sales when the browser comes back online
+  useEffect(() => {
+    if (!usingSupabase) return;
+    const handleOnline = () => {
+      void syncOfflineQueue();
+    };
+    window.addEventListener('online', handleOnline);
+    if (navigator.onLine && offlineQueue.length > 0) {
+      void syncOfflineQueue();
+    }
+    return () => window.removeEventListener('online', handleOnline);
+  }, [offlineQueue.length, syncOfflineQueue, usingSupabase]);
+
+  // Keep activeChannelId valid when channels list loads/updates
+  useEffect(() => {
+    if (channels.length === 0) return;
+    if (activeChannelId && channels.some((c) => c.id === activeChannelId)) return;
+    const firstActive = channels.find((c) => c.is_active) ?? channels[0];
+    if (firstActive) {
+      setActiveChannelIdState(firstActive.id);
+      saveActiveChannelId(firstActive.id);
+    }
+  }, [channels, activeChannelId]);
+
+  const addChannel = useCallback(
+    async (input: ChannelInput): Promise<Channel> => {
+      setError(null);
+      if (!usingSupabase) {
+        const created: Channel = {
+          id: generateLocalId('chan'),
+          name: input.name.trim(),
+          type: input.type,
+          stand_fee: input.type === 'market' ? roundCurrency(Math.max(0, input.stand_fee)) : 0,
+          commission_rate:
+            input.type === 'consignment'
+              ? roundCurrency(Math.max(0, Math.min(100, input.commission_rate)))
+              : 0,
+          start_date: input.start_date || null,
+          end_date: input.end_date || null,
+          is_active: input.is_active,
+          created_at: new Date().toISOString(),
+        };
+        setChannels((prev) => {
+          const next = [created, ...prev];
+          saveLocalChannels(next);
+          return next;
+        });
+        setActiveChannelId(created.id);
+        return created;
+      }
+
+      const client = getSupabaseClient(settings);
+      if (!client) throw new Error('Supabase non configuré.');
+      const created = await sbCreateChannel(client, input);
+      setChannels((prev) => [created, ...prev]);
+      setActiveChannelId(created.id);
+      return created;
+    },
+    [settings, usingSupabase, setActiveChannelId]
+  );
+
+  const editChannel = useCallback(
+    async (id: string, input: Partial<ChannelInput>): Promise<Channel> => {
+      setError(null);
+      if (!usingSupabase) {
+        let updated: Channel | null = null;
+        setChannels((prev) => {
+          const next = prev.map((channel) => {
+            if (channel.id !== id) return channel;
+            updated = {
+              ...channel,
+              ...input,
+              name: input.name !== undefined ? input.name.trim() : channel.name,
+            };
+            return updated;
+          });
+          saveLocalChannels(next);
+          return next;
+        });
+        if (!updated) throw new Error('Canal introuvable.');
+        return updated;
+      }
+
+      const client = getSupabaseClient(settings);
+      if (!client) throw new Error('Supabase non configuré.');
+      const updated = await sbUpdateChannel(client, id, input);
+      setChannels((prev) => prev.map((c) => (c.id === id ? updated : c)));
+      return updated;
+    },
+    [settings, usingSupabase]
+  );
+
+  const removeChannel = useCallback(
+    async (id: string): Promise<void> => {
+      setError(null);
+      if (!usingSupabase) {
+        setChannels((prev) => {
+          const next = prev.filter((c) => c.id !== id);
+          saveLocalChannels(next);
+          return next;
+        });
+        if (activeChannelId === id) setActiveChannelId(null);
+        return;
+      }
+
+      const client = getSupabaseClient(settings);
+      if (!client) throw new Error('Supabase non configuré.');
+      await sbDeleteChannel(client, id);
+      setChannels((prev) => prev.filter((c) => c.id !== id));
+      if (activeChannelId === id) setActiveChannelId(null);
+    },
+    [activeChannelId, setActiveChannelId, settings, usingSupabase]
+  );
+
+  const addProduct = useCallback(
+    async (input: ProductInput): Promise<Product> => {
+      setError(null);
+      if (!usingSupabase) {
+        const created: Product = {
+          id: generateLocalId('prod'),
+          name: input.name.trim(),
+          category: input.category.trim() || 'Classiques',
+          format: input.format.trim(),
+          cost_price: roundCurrency(input.cost_price),
+          sale_price: roundCurrency(input.sale_price),
+          stock: Math.max(0, Math.round(input.stock)),
+          is_active: input.is_active,
+          created_at: new Date().toISOString(),
+        };
+        setProducts((prev) => {
+          const next = [...prev, created].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+          saveLocalProducts(next);
+          return next;
+        });
+        return created;
+      }
+
+      const client = getSupabaseClient(settings);
+      if (!client) throw new Error('Supabase non configuré.');
+      const created = await sbCreateProduct(client, input);
+      setProducts((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name, 'fr')));
+      return created;
+    },
+    [settings, usingSupabase]
+  );
+
+  const editProduct = useCallback(
+    async (id: string, input: Partial<ProductInput>): Promise<Product> => {
+      setError(null);
+      if (!usingSupabase) {
+        let updated: Product | null = null;
+        setProducts((prev) => {
+          const next = prev
+            .map((product) => {
+              if (product.id !== id) return product;
+              updated = {
+                ...product,
+                ...input,
+                name: input.name !== undefined ? input.name.trim() : product.name,
+                category:
+                  input.category !== undefined
+                    ? input.category.trim() || 'Classiques'
+                    : product.category,
+                format: input.format !== undefined ? input.format.trim() : product.format,
+                cost_price:
+                  input.cost_price !== undefined
+                    ? roundCurrency(input.cost_price)
+                    : product.cost_price,
+                sale_price:
+                  input.sale_price !== undefined
+                    ? roundCurrency(input.sale_price)
+                    : product.sale_price,
+                stock:
+                  input.stock !== undefined ? Math.max(0, Math.round(input.stock)) : product.stock,
+              };
+              return updated;
+            })
+            .sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+          saveLocalProducts(next);
+          return next;
+        });
+        if (!updated) throw new Error('Produit introuvable.');
+        return updated;
+      }
+
+      const client = getSupabaseClient(settings);
+      if (!client) throw new Error('Supabase non configuré.');
+      const updated = await sbUpdateProduct(client, id, input);
+      setProducts((prev) =>
+        prev
+          .map((product) => (product.id === id ? updated : product))
+          .sort((a, b) => a.name.localeCompare(b.name, 'fr'))
+      );
+      return updated;
+    },
+    [settings, usingSupabase]
+  );
+
+  const removeProduct = useCallback(
+    async (id: string): Promise<void> => {
+      setError(null);
+      if (!usingSupabase) {
+        setProducts((prev) => {
+          const next = prev.filter((product) => product.id !== id);
+          saveLocalProducts(next);
+          return next;
+        });
+        return;
+      }
+
+      const client = getSupabaseClient(settings);
+      if (!client) throw new Error('Supabase non configuré.');
+      await sbDeleteProduct(client, id);
+      setProducts((prev) => prev.filter((product) => product.id !== id));
+    },
+    [settings, usingSupabase]
+  );
+
+  const addSale = useCallback(
+    async (payload: NewSalePayload): Promise<Sale> => {
+      setError(null);
+      const saleId = payload.id?.trim() || generateUUID();
+      const createdAt = payload.created_at || new Date().toISOString();
+      const totalAmount = roundCurrency(
+        payload.items.reduce((acc, item) => acc + item.unit_price * item.quantity, 0)
+      );
+      const totalCost = roundCurrency(
+        payload.items.reduce((acc, item) => acc + item.unit_cost * item.quantity, 0)
+      );
+      const items: SaleItem[] = payload.items.map((item) => ({
+        id: generateUUID(),
+        sale_id: saleId,
+        product_id: item.product_id,
+        product_name: item.product_name,
+        quantity: item.quantity,
+        unit_price: roundCurrency(item.unit_price),
+        unit_cost: roundCurrency(item.unit_cost),
+      }));
+
+      const payloadWithId: NewSalePayload = {
+        ...payload,
+        id: saleId,
+        created_at: createdAt,
+      };
+
+      const optimisticSale: Sale = {
+        id: saleId,
+        total_amount: totalAmount,
+        total_cost: totalCost,
+        net_margin: roundCurrency(totalAmount - totalCost),
+        payment_method: payload.payment_method,
+        channel_id: payload.channel_id ?? null,
+        event_name: payload.event_name?.trim() || null,
+        sumup_transaction_id: payload.sumup_transaction_id?.trim() || null,
+        created_at: createdAt,
+        items,
+      };
+
+      const decrementLocalStock = (persist: boolean) => {
+        if (!items.some((i) => i.product_id)) return;
+        setProducts((prev) => {
+          const next = prev.map((product) => {
+            const soldQty = items
+              .filter((item) => item.product_id === product.id)
+              .reduce((sum, item) => sum + item.quantity, 0);
+            if (soldQty <= 0) return product;
+            return {...product, stock: Math.max(0, product.stock - soldQty)};
+          });
+          if (persist) saveLocalProducts(next);
+          return next;
+        });
+      };
+
+      if (!usingSupabase) {
+        setSales((prev) => {
+          const next = [optimisticSale, ...prev].sort(
+            (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+          );
+          saveLocalSales(next);
+          return next;
+        });
+        decrementLocalStock(true);
+        return optimisticSale;
+      }
+
+      const enqueuePending = (reason: string): Sale => {
+        const pendingSale: Sale = {...optimisticSale, pendingSync: true};
+        const queued: QueuedSale = {
+          id: saleId,
+          payload: payloadWithId,
+          sale: pendingSale,
+          attempts: 0,
+          lastError: reason,
+          queuedAt: new Date().toISOString(),
+        };
+        setOfflineQueue((prev) => {
+          const next = prev.some((item) => item.id === saleId) ? prev : [queued, ...prev];
+          saveOfflineQueue(next);
+          return next;
+        });
+        decrementLocalStock(false);
+        return pendingSale;
+      };
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return enqueuePending('Hors-ligne au moment de l’encaissement');
+      }
+
+      const client = getSupabaseClient(settings);
+      if (!client) {
+        return enqueuePending('Client Supabase indisponible');
+      }
+
+      try {
+        const created = await sbCreateSale(client, payloadWithId, products);
+        setSales((prev) =>
+          [created, ...prev.filter((s) => s.id !== created.id)].sort(
+            (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+          )
+        );
+        decrementLocalStock(false);
+        return created;
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : 'Erreur réseau Supabase';
+        return enqueuePending(reason);
+      }
+    },
+    [products, settings, usingSupabase]
+  );
+
+  const removeSale = useCallback(
+    async (id: string): Promise<void> => {
+      setError(null);
+      if (offlineQueue.some((item) => item.id === id)) {
+        setOfflineQueue((prev) => {
+          const next = prev.filter((item) => item.id !== id);
+          saveOfflineQueue(next);
+          return next;
+        });
+        return;
+      }
+
+      if (!usingSupabase) {
+        setSales((prev) => {
+          const next = prev.filter((sale) => sale.id !== id);
+          saveLocalSales(next);
+          return next;
+        });
+        return;
+      }
+
+      const client = getSupabaseClient(settings);
+      if (!client) throw new Error('Supabase non configuré.');
+      await sbDeleteSale(client, id);
+      setSales((prev) => prev.filter((sale) => sale.id !== id));
+    },
+    [offlineQueue, settings, usingSupabase]
+  );
+
+  const updateSalePaymentMethod = useCallback(
+    async (id: string, paymentMethod: PaymentMethod): Promise<void> => {
+      setError(null);
+      if (offlineQueue.some((item) => item.id === id)) {
+        setOfflineQueue((prev) => {
+          const next = prev.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  payload: {...item.payload, payment_method: paymentMethod},
+                  sale: {...item.sale, payment_method: paymentMethod},
+                }
+              : item
+          );
+          saveOfflineQueue(next);
+          return next;
+        });
+        return;
+      }
+
+      if (!usingSupabase) {
+        setSales((prev) => {
+          const next = prev.map((sale) =>
+            sale.id === id ? {...sale, payment_method: paymentMethod} : sale
+          );
+          saveLocalSales(next);
+          return next;
+        });
+        return;
+      }
+
+      const client = getSupabaseClient(settings);
+      if (!client) throw new Error('Supabase non configuré.');
+      await sbUpdateSalePaymentMethod(client, id, paymentMethod);
+      setSales((prev) =>
+        prev.map((sale) =>
+          sale.id === id ? {...sale, payment_method: paymentMethod} : sale
+        )
+      );
+    },
+    [offlineQueue, settings, usingSupabase]
+  );
+
+  const restoreDemoData = useCallback(() => {
+    if (usingSupabase) return;
+    const restored = resetLocalDemoData();
+    setProducts(restored.products);
+    setSales(restored.sales);
+    setChannels(restored.channels);
+    if (restored.channels[0]) {
+      setActiveChannelId(restored.channels[0].id);
+    }
+  }, [setActiveChannelId, usingSupabase]);
+
+  const activeChannel = useMemo(
+    () => channels.find((c) => c.id === activeChannelId) ?? null,
+    [channels, activeChannelId]
+  );
+
+  const mergedSales = useMemo(
+    () => mergeSalesWithQueue(sales, offlineQueue),
+    [sales, offlineQueue]
+  );
+
+  return {
+    mode,
+    products,
+    sales: mergedSales,
+    pendingCount: offlineQueue.length,
+    isSyncingQueue,
+    syncOfflineQueue,
+    channels,
+    activeChannelId,
+    activeChannel,
+    setActiveChannelId,
+    loading,
+    error,
+    setError,
+    refresh,
+    addChannel,
+    editChannel,
+    removeChannel,
+    addProduct,
+    editProduct,
+    removeProduct,
+    addSale,
+    removeSale,
+    updateSalePaymentMethod,
+    restoreDemoData,
+  };
+}

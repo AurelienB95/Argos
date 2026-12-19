@@ -1,0 +1,299 @@
+import {type FormEvent, useEffect, useState} from 'react';
+import {Store, Tag, X, Zap} from 'lucide-react';
+import type {Channel, ChannelInput, ChannelType} from '../../types';
+
+interface ChannelModalProps {
+  open: boolean;
+  onClose: () => void;
+  onCreate: (input: ChannelInput) => Promise<Channel>;
+  initialType?: ChannelType;
+}
+
+export function ChannelModal({
+  open,
+  onClose,
+  onCreate,
+  initialType = 'market',
+}: ChannelModalProps) {
+  const [type, setType] = useState<ChannelType>(initialType);
+  const [name, setName] = useState('');
+  const [standFee, setStandFee] = useState('0');
+  const [commissionRate, setCommissionRate] = useState('25');
+  const [startDate, setStartDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [endDate, setEndDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setType(initialType);
+    setName('');
+    setStandFee('0');
+    setCommissionRate('25');
+    const today = new Date().toISOString().slice(0, 10);
+    setStartDate(today);
+    setEndDate(today);
+    setError(null);
+  }, [open, initialType]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !submitting) onClose();
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [open, submitting, onClose]);
+
+  if (!open) return null;
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+
+    if (!name.trim()) {
+      setError('Veuillez saisir un nom pour ce canal.');
+      return;
+    }
+
+    const parsedFee = parseFloat(standFee.replace(',', '.')) || 0;
+    const parsedCommission = parseFloat(commissionRate.replace(',', '.')) || 0;
+
+    if (type === 'market' && parsedFee < 0) {
+      setError('Les frais de stand doivent être positifs ou nuls.');
+      return;
+    }
+
+    if (type === 'consignment' && (parsedCommission < 0 || parsedCommission > 100)) {
+      setError('Le taux de commission doit être compris entre 0 % et 100 %.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await onCreate({
+        name: name.trim(),
+        type,
+        stand_fee: type === 'market' ? parsedFee : 0,
+        commission_rate: type === 'consignment' ? parsedCommission : 0,
+        start_date: type === 'market' ? startDate || null : null,
+        end_date: type === 'market' ? endDate || startDate || null : null,
+        is_active: true,
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erreur lors de la création du canal.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="channel-modal-title"
+    >
+      <div className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#14161b] p-6 max-h-[92vh] overflow-y-auto">
+        <div className="flex items-center justify-between gap-4">
+          <h2
+            id="channel-modal-title"
+            className="text-lg font-semibold text-stone-900 dark:text-stone-50"
+          >
+            Nouveau canal de vente
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={submitting}
+            aria-label="Fermer la fenêtre de création de canal"
+            className="min-h-[40px] min-w-[40px] -mr-2 inline-flex items-center justify-center rounded-xl text-stone-500 hover:bg-stone-100 dark:hover:bg-white/[0.06] cursor-pointer"
+          >
+            <X className="h-5 w-5" aria-hidden="true" />
+          </button>
+        </div>
+
+        <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-5">
+          {/* Channel Type Selector */}
+          <div className="space-y-2">
+            <span className="block text-xs font-medium text-stone-600 dark:text-stone-300">
+              Type de canal
+            </span>
+            <div className="grid grid-cols-3 gap-2" role="group" aria-label="Type de canal">
+              <button
+                type="button"
+                onClick={() => setType('market')}
+                aria-pressed={type === 'market'}
+                className={`min-h-[48px] px-2 rounded-xl border text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  type === 'market'
+                    ? 'border-amber-500 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                    : 'border-stone-200 dark:border-white/10 text-stone-600 dark:text-stone-400 hover:bg-stone-50 dark:hover:bg-white/[0.04]'
+                }`}
+              >
+                <Tag className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Marché</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setType('consignment')}
+                aria-pressed={type === 'consignment'}
+                className={`min-h-[48px] px-2 rounded-xl border text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  type === 'consignment'
+                    ? 'border-amber-500 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                    : 'border-stone-200 dark:border-white/10 text-stone-600 dark:text-stone-400 hover:bg-stone-50 dark:hover:bg-white/[0.04]'
+                }`}
+              >
+                <Store className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="whitespace-nowrap">Dépôt-vente</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setType('direct')}
+                aria-pressed={type === 'direct'}
+                className={`min-h-[48px] px-2 rounded-xl border text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  type === 'direct'
+                    ? 'border-amber-500 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                    : 'border-stone-200 dark:border-white/10 text-stone-600 dark:text-stone-400 hover:bg-stone-50 dark:hover:bg-white/[0.04]'
+                }`}
+              >
+                <Zap className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Direct</span>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor="channel-name"
+              className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5"
+            >
+              {type === 'market'
+                ? 'Nom du marché / événement'
+                : type === 'consignment'
+                  ? 'Nom de la boutique partenaire'
+                  : 'Nom du canal direct'}
+            </label>
+            <input
+              id="channel-name"
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={
+                type === 'market'
+                  ? 'Ex. Marché de Noël Lyon'
+                  : type === 'consignment'
+                    ? 'Ex. Concept Store Maison Claire'
+                    : 'Ex. Atelier / Instagram'
+              }
+              className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+            />
+          </div>
+
+          {type === 'market' && (
+            <>
+              <div>
+                <label
+                  htmlFor="channel-stand-fee"
+                  className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5"
+                >
+                  Frais de stand (€) — déduits automatiquement de la marge nette
+                </label>
+                <input
+                  id="channel-stand-fee"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={standFee}
+                  onChange={(e) => setStandFee(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="channel-start-date"
+                    className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5"
+                  >
+                    Date de début
+                  </label>
+                  <input
+                    id="channel-start-date"
+                    type="date"
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="channel-end-date"
+                    className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5"
+                  >
+                    Date de fin
+                  </label>
+                  <input
+                    id="channel-end-date"
+                    type="date"
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                  />
+                </div>
+              </div>
+            </>
+          )}
+
+          {type === 'consignment' && (
+            <div>
+              <label
+                htmlFor="channel-commission-rate"
+                className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5"
+              >
+                Taux de commission boutique (%) — déduit automatiquement de la marge nette
+              </label>
+              <input
+                id="channel-commission-rate"
+                type="number"
+                step="0.5"
+                min="0"
+                max="100"
+                value={commissionRate}
+                onChange={(e) => setCommissionRate(e.target.value)}
+                className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+              />
+            </div>
+          )}
+
+          {error && (
+            <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">
+              {error}
+            </p>
+          )}
+
+          <div className="flex items-center justify-end gap-3 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={submitting}
+              className="min-h-[44px] px-4 rounded-xl border border-stone-200 dark:border-white/10 text-sm font-medium text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/[0.05] cursor-pointer"
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="min-h-[44px] px-5 rounded-xl bg-amber-500 text-stone-950 text-sm font-semibold hover:bg-amber-400 disabled:opacity-60 transition-colors cursor-pointer"
+            >
+              {submitting ? 'Création...' : 'Créer et activer'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

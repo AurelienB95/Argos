@@ -1,0 +1,523 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  calculateCartTotals,
+  calculateUnitMargin,
+  computeChannelLiveStats,
+  computeDashboardStats,
+  computeHourlySalesSeries,
+  computeReconciliation,
+  filterNewSumUpTransactions,
+  filterSalesByPeriod,
+  generateUUID,
+  isValidSupabaseUrl,
+  mergeSalesWithQueue,
+  reconcileSumUpTransactions,
+} from './analytics';
+import type {Channel, Product, QueuedSale, Sale} from '../types';
+
+const sampleProductA: Product = {
+  id: 'p1',
+  name: 'Bougie Ambre & Santal',
+  category: 'Boisées',
+  format: '180g',
+  cost_price: 5.5,
+  sale_price: 19.0,
+  stock: 14,
+  is_active: true,
+  created_at: '2026-12-01T10:00:00.000Z',
+};
+
+const sampleProductB: Product = {
+  id: 'p2',
+  name: 'Bougie Fleur de Coton',
+  category: 'Fraîches',
+  format: '180g',
+  cost_price: 4.8,
+  sale_price: 18.0,
+  stock: 9,
+  is_active: true,
+  created_at: '2026-12-01T10:00:00.000Z',
+};
+
+const sampleChannels: Channel[] = [
+  {
+    id: 'c-market',
+    name: 'Marché de Noël',
+    type: 'market',
+    stand_fee: 25,
+    commission_rate: 0,
+    start_date: '2026-12-19',
+    end_date: '2026-12-19',
+    is_active: true,
+    created_at: '2026-12-01T09:00:00.000Z',
+  },
+  {
+    id: 'c-consign',
+    name: 'Concept Store',
+    type: 'consignment',
+    stand_fee: 0,
+    commission_rate: 20,
+    start_date: null,
+    end_date: null,
+    is_active: true,
+    created_at: '2026-12-01T09:00:00.000Z',
+  },
+];
+
+function makeSale(overrides: Partial<Sale>): Sale {
+  return {
+    id: 's1',
+    total_amount: 37,
+    total_cost: 10.3,
+    net_margin: 26.7,
+    payment_method: 'CB',
+    channel_id: null,
+    event_name: 'Marché de Noël',
+    sumup_transaction_id: null,
+    created_at: '2026-12-19T09:00:00.000Z',
+    items: [
+      {
+        id: 'i1',
+        sale_id: 's1',
+        product_id: 'p1',
+        product_name: 'Bougie Ambre & Santal',
+        quantity: 1,
+        unit_price: 19,
+        unit_cost: 5.5,
+      },
+      {
+        id: 'i2',
+        sale_id: 's1',
+        product_id: 'p2',
+        product_name: 'Bougie Fleur de Coton',
+        quantity: 1,
+        unit_price: 18,
+        unit_cost: 4.8,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+test('calculateUnitMargin computes amount and percentage accurately', () => {
+  const margin = calculateUnitMargin(19, 5.5);
+  assert.equal(margin.amount, 13.5);
+  assert.equal(margin.rate, 71.05);
+
+  const zeroPrice = calculateUnitMargin(0, 5);
+  assert.equal(zeroPrice.amount, -5);
+  assert.equal(zeroPrice.rate, 0);
+});
+
+test('calculateCartTotals aggregates items, revenue, cost, and margin', () => {
+  const totals = calculateCartTotals([
+    {product: sampleProductA, quantity: 2},
+    {product: sampleProductB, quantity: 1},
+  ]);
+
+  assert.equal(totals.itemCount, 3);
+  assert.equal(totals.revenue, 56);
+  assert.equal(totals.cost, 15.8);
+  assert.equal(totals.netMargin, 40.2);
+  assert.equal(totals.marginRate, 71.79);
+});
+
+test('filterSalesByPeriod slices today, 7d, month, and all accurately', () => {
+  const ref = new Date('2026-12-19T15:00:00.000Z');
+  const sales = [
+    makeSale({id: 'today', created_at: '2026-12-19T08:00:00.000Z'}),
+    makeSale({id: 'days5', created_at: '2026-12-15T12:00:00.000Z'}),
+    makeSale({id: 'month', created_at: '2026-12-03T12:00:00.000Z'}),
+    makeSale({id: 'old', created_at: '2026-11-10T12:00:00.000Z'}),
+  ];
+
+  assert.deepEqual(
+    filterSalesByPeriod(sales, 'today', ref).map((s) => s.id),
+    ['today']
+  );
+  assert.deepEqual(
+    filterSalesByPeriod(sales, '7d', ref).map((s) => s.id),
+    ['today', 'days5']
+  );
+  assert.deepEqual(
+    filterSalesByPeriod(sales, 'month', ref).map((s) => s.id),
+    ['today', 'days5', 'month']
+  );
+  assert.equal(filterSalesByPeriod(sales, 'all', ref).length, 4);
+});
+
+test('computeDashboardStats computes KPIs, payment split, and top products', () => {
+  const sales = [
+    makeSale({
+      id: 's1',
+      total_amount: 60,
+      total_cost: 20,
+      net_margin: 40,
+      payment_method: 'CB',
+      event_name: 'Marché',
+      items: [
+        {
+          id: 'i1',
+          sale_id: 's1',
+          product_id: 'p1',
+          product_name: 'Ambre',
+          quantity: 3,
+          unit_price: 20,
+          unit_cost: 6.67,
+        },
+      ],
+    }),
+    makeSale({
+      id: 's2',
+      total_amount: 40,
+      total_cost: 10,
+      net_margin: 30,
+      payment_method: 'Espèces',
+      event_name: 'Atelier',
+      items: [
+        {
+          id: 'i2',
+          sale_id: 's2',
+          product_id: 'p2',
+          product_name: 'Coton',
+          quantity: 2,
+          unit_price: 20,
+          unit_cost: 5,
+        },
+      ],
+    }),
+  ];
+
+  const stats = computeDashboardStats(sales);
+  assert.equal(stats.revenue, 100);
+  assert.equal(stats.grossMargin, 70);
+  assert.equal(stats.netMargin, 70);
+  assert.equal(stats.marginRate, 70);
+  assert.equal(stats.saleCount, 2);
+  assert.equal(stats.averageBasket, 50);
+  assert.equal(stats.cardAmount, 60);
+  assert.equal(stats.cardPercent, 60);
+  assert.equal(stats.cashAmount, 40);
+  assert.equal(stats.cashPercent, 40);
+  assert.equal(stats.topProducts[0].name, 'Ambre');
+  assert.equal(stats.topProducts[0].quantity, 3);
+});
+
+test('computeDashboardStats deducts market stand_fee once and consignment commission per sale', () => {
+  const sales = [
+    makeSale({
+      id: 's1',
+      total_amount: 100,
+      total_cost: 30,
+      net_margin: 70,
+      channel_id: 'c-market',
+      event_name: 'Marché de Noël',
+    }),
+    makeSale({
+      id: 's2',
+      total_amount: 50,
+      total_cost: 15,
+      net_margin: 35,
+      channel_id: 'c-market',
+      event_name: 'Marché de Noël',
+    }),
+    makeSale({
+      id: 's3',
+      total_amount: 50,
+      total_cost: 10,
+      net_margin: 40,
+      channel_id: 'c-consign',
+      event_name: 'Concept Store',
+    }),
+  ];
+
+  const stats = computeDashboardStats(sales, sampleChannels);
+  assert.equal(stats.revenue, 200);
+  assert.equal(stats.grossMargin, 145);
+  assert.equal(stats.standFeesTotal, 25);
+  assert.equal(stats.commissionsTotal, 10);
+  assert.equal(stats.netMargin, 110);
+  assert.equal(stats.grossMarginRate, 72.5);
+  assert.equal(stats.marginRate, 55);
+});
+
+test('computeReconciliation splits SumUp CB, manual CB, and cash correctly', () => {
+  const sales = [
+    makeSale({id: 'r1', total_amount: 40, payment_method: 'CB', sumup_transaction_id: 'SUM-1'}),
+    makeSale({id: 'r2', total_amount: 25, payment_method: 'CB', sumup_transaction_id: null}),
+    makeSale({id: 'r3', total_amount: 35, payment_method: 'Espèces', sumup_transaction_id: null}),
+  ];
+
+  const rec = computeReconciliation(sales);
+  assert.equal(rec.totalAmount, 100);
+  assert.equal(rec.cardTotal, 65);
+  assert.equal(rec.cardCount, 2);
+  assert.equal(rec.sumupCardTotal, 40);
+  assert.equal(rec.sumupCardCount, 1);
+  assert.equal(rec.manualCardTotal, 25);
+  assert.equal(rec.manualCardCount, 1);
+  assert.equal(rec.cashTotal, 35);
+  assert.equal(rec.cashCount, 1);
+});
+
+test('filterNewSumUpTransactions deduplicates existing and batch ids and ignores failed', () => {
+  const existing = new Set(['TX-100']);
+  const raw = [
+    {transaction_code: 'TX-100', amount: 18, status: 'SUCCESSFUL', timestamp: '2026-12-19T10:00:00Z'},
+    {transaction_code: 'TX-101', amount: 24, status: 'SUCCESSFUL', timestamp: '2026-12-19T11:00:00Z'},
+    {transaction_code: 'TX-101', amount: 24, status: 'SUCCESSFUL', timestamp: '2026-12-19T11:00:00Z'},
+    {transaction_code: 'TX-102', amount: 19, status: 'FAILED', timestamp: '2026-12-19T11:30:00Z'},
+    {id: 'TX-103', amount: 35, status: 'PAID', product_summary: 'Coffret trio'},
+  ];
+
+  const result = filterNewSumUpTransactions(raw, existing);
+  assert.equal(result.toImport.length, 2);
+  assert.equal(result.duplicates, 2);
+  assert.equal(result.ignored, 1);
+  assert.equal(result.toImport[0].sumup_transaction_id, 'TX-101');
+  assert.equal(result.toImport[1].label, 'Coffret trio');
+});
+
+test('isValidSupabaseUrl validates http/https urls', () => {
+  assert.equal(isValidSupabaseUrl('https://xyz.supabase.co'), true);
+  assert.equal(isValidSupabaseUrl('http://localhost:54321'), true);
+  assert.equal(isValidSupabaseUrl('not-a-url'), false);
+  assert.equal(isValidSupabaseUrl(''), false);
+});
+
+test('generateUUID produces valid RFC4122 v4 UUID strings', () => {
+  const idA = generateUUID();
+  const idB = generateUUID();
+  assert.match(idA, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.notEqual(idA, idB);
+});
+
+test('computeChannelLiveStats aggregates CA, CB, cash, and item counts for active channel', () => {
+  const sales = [
+    makeSale({
+      id: 'l1',
+      channel_id: 'c-market',
+      payment_method: 'CB',
+      total_amount: 44,
+      items: [
+        {
+          id: 'i1',
+          sale_id: 'l1',
+          product_id: 'p1',
+          product_name: 'Ambre',
+          quantity: 2,
+          unit_price: 22,
+          unit_cost: 5,
+        },
+      ],
+    }),
+    makeSale({
+      id: 'l2',
+      channel_id: 'c-market',
+      payment_method: 'Espèces',
+      total_amount: 20,
+      items: [
+        {
+          id: 'i2',
+          sale_id: 'l2',
+          product_id: 'p2',
+          product_name: 'Coton',
+          quantity: 1,
+          unit_price: 20,
+          unit_cost: 4,
+        },
+      ],
+    }),
+    makeSale({
+      id: 'l3',
+      channel_id: 'c-consign',
+      payment_method: 'CB',
+      total_amount: 100,
+    }),
+  ];
+
+  const stats = computeChannelLiveStats(sales, sampleChannels[0], sampleChannels);
+  assert.equal(stats.revenue, 64);
+  assert.equal(stats.cardTotal, 44);
+  assert.equal(stats.cashTotal, 20);
+  assert.equal(stats.itemCount, 3);
+  assert.equal(stats.saleCount, 2);
+});
+
+test('computeHourlySalesSeries builds hourly bars and cumulative revenue curve', () => {
+  const d1 = new Date(2026, 11, 19, 10, 15, 0);
+  const d2 = new Date(2026, 11, 19, 10, 45, 0);
+  const d3 = new Date(2026, 11, 19, 14, 20, 0);
+
+  const series = computeHourlySalesSeries([
+    makeSale({id: 'h1', total_amount: 20, created_at: d1.toISOString()}),
+    makeSale({id: 'h2', total_amount: 30, created_at: d2.toISOString()}),
+    makeSale({id: 'h3', total_amount: 50, created_at: d3.toISOString()}),
+  ]);
+
+  const bucket10 = series.find((p) => p.hour === 10);
+  const bucket12 = series.find((p) => p.hour === 12);
+  const bucket14 = series.find((p) => p.hour === 14);
+
+  assert.equal(bucket10?.revenue, 50);
+  assert.equal(bucket10?.saleCount, 2);
+  assert.equal(bucket10?.cumulativeRevenue, 50);
+  assert.equal(bucket12?.revenue, 0);
+  assert.equal(bucket12?.cumulativeRevenue, 50);
+  assert.equal(bucket14?.revenue, 50);
+  assert.equal(bucket14?.cumulativeRevenue, 100);
+});
+
+test('mergeSalesWithQueue deduplicates already-synced UUIDs and marks queued entries', () => {
+  const synced = makeSale({id: 'uuid-1', created_at: '2026-12-19T09:00:00.000Z'});
+  const pendingSale = makeSale({id: 'uuid-2', created_at: '2026-12-19T11:00:00.000Z'});
+
+  const queue: QueuedSale[] = [
+    {
+      id: 'uuid-1',
+      payload: {id: 'uuid-1', payment_method: 'CB', items: []},
+      sale: synced,
+      attempts: 1,
+      lastError: null,
+      queuedAt: '2026-12-19T09:00:00.000Z',
+    },
+    {
+      id: 'uuid-2',
+      payload: {id: 'uuid-2', payment_method: 'CB', items: []},
+      sale: pendingSale,
+      attempts: 1,
+      lastError: 'Offline',
+      queuedAt: '2026-12-19T11:00:00.000Z',
+    },
+  ];
+
+  const merged = mergeSalesWithQueue([synced], queue);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].id, 'uuid-2');
+  assert.equal(merged[0].pendingSync, true);
+  assert.equal(merged[1].id, 'uuid-1');
+  assert.equal(merged[1].pendingSync, undefined);
+});
+
+test('reconcileSumUpTransactions matches exact ID, ±5 min 1-to-1 same amount, and reports missing/extra discrepancies', () => {
+  const baseMs = Date.parse('2025-05-10T12:00:00.000Z');
+  const iso = (offsetMin: number) => new Date(baseMs + offsetMin * 60_000).toISOString();
+
+  const existingSales: Sale[] = [
+    makeSale({
+      id: 'sale-exact',
+      total_amount: 22,
+      payment_method: 'CB',
+      sumup_transaction_id: 'TX-EXACT',
+      created_at: iso(0),
+    }),
+    makeSale({
+      id: 'sale-fuzzy',
+      total_amount: 34,
+      payment_method: 'CB',
+      sumup_transaction_id: null,
+      created_at: iso(13),
+      items: [
+        {
+          id: 'i1',
+          sale_id: 'sale-fuzzy',
+          product_id: 'p1',
+          product_name: 'Cèdre',
+          quantity: 1,
+          unit_price: 34,
+          unit_cost: 8,
+        },
+      ],
+    }),
+    makeSale({
+      id: 'sale-extra',
+      total_amount: 19.5,
+      payment_method: 'CB',
+      sumup_transaction_id: null,
+      created_at: iso(25),
+    }),
+    makeSale({
+      id: 'sale-extra-dup',
+      total_amount: 34,
+      payment_method: 'CB',
+      sumup_transaction_id: null,
+      created_at: iso(22),
+    }),
+    makeSale({
+      id: 'sale-cash',
+      total_amount: 14,
+      payment_method: 'Espèces',
+      sumup_transaction_id: null,
+      created_at: iso(5),
+    }),
+    makeSale({
+      id: 'sale-old',
+      total_amount: 50,
+      payment_method: 'CB',
+      sumup_transaction_id: null,
+      created_at: iso(-120),
+    }),
+  ];
+
+  const txs = [
+    {transaction_code: 'TX-EXACT', amount: 22, status: 'SUCCESSFUL', timestamp: iso(0)},
+    {
+      transaction_code: 'TX-FUZZY',
+      amount: 34,
+      status: 'PAID',
+      timestamp: iso(10),
+      product_summary: 'Bougie Cèdre',
+    },
+    {
+      transaction_code: 'TX-MISSING',
+      amount: 21,
+      status: 'SUCCESSFUL',
+      timestamp: iso(30),
+      product_summary: 'Figue Sauvage',
+    },
+    {transaction_code: 'TX-IGNORED', amount: 15, status: 'SUCCESSFUL', timestamp: iso(35)},
+    {transaction_code: 'TX-FAILED', amount: 99, status: 'FAILED', timestamp: iso(40)},
+  ];
+
+  const result = reconcileSumUpTransactions(txs, existingSales, {
+    ignoredIds: new Set(['missing:TX-IGNORED']),
+  });
+
+  assert.equal(result.matchedExact, 1);
+  assert.equal(result.matchedFuzzy, 1);
+  assert.equal(result.ignored, 1);
+  assert.equal(result.discrepancies.length, 3);
+
+  const missing = result.discrepancies.filter((d) => d.type === 'missing_in_argos');
+  const extra = result.discrepancies.filter((d) => d.type === 'extra_in_argos');
+  assert.equal(missing.length, 1);
+  assert.equal(missing[0].sumup_transaction_id, 'TX-MISSING');
+  assert.equal(extra.length, 2);
+  assert.deepEqual(
+    extra.map((d) => d.sale_id).sort(),
+    ['sale-extra', 'sale-extra-dup']
+  );
+});
+
+test('reconcileSumUpTransactions respects ±5 minute tolerance strictly', () => {
+  const baseMs = Date.parse('2025-05-10T12:00:00.000Z');
+  const iso = (offsetMin: number) => new Date(baseMs + offsetMin * 60_000).toISOString();
+
+  const result = reconcileSumUpTransactions(
+    [{transaction_code: 'TX-1', amount: 20, status: 'SUCCESSFUL', timestamp: iso(0)}],
+    [
+      makeSale({
+        id: 'sale-too-late',
+        total_amount: 20,
+        payment_method: 'CB',
+        sumup_transaction_id: null,
+        created_at: iso(6),
+      }),
+    ]
+  );
+
+  assert.equal(result.matchedExact, 0);
+  assert.equal(result.matchedFuzzy, 0);
+  assert.equal(result.discrepancies.length, 2);
+});

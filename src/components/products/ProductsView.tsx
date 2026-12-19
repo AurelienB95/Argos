@@ -1,0 +1,732 @@
+import {type FormEvent, useEffect, useMemo, useState} from 'react';
+import {Check, ChevronDown, Pencil, Plus, Search, Trash2, X} from 'lucide-react';
+import type {Product, ProductInput} from '../../types';
+import {
+  calculateUnitMargin,
+  formatCurrency,
+  formatPercent,
+  normalizeProductCategory,
+} from '../../utils/analytics';
+
+interface ProductsViewProps {
+  products: Product[];
+  loading: boolean;
+  onAddProduct: (input: ProductInput) => Promise<Product>;
+  onEditProduct: (id: string, input: Partial<ProductInput>) => Promise<Product>;
+  onDeleteProduct: (id: string) => Promise<void>;
+}
+
+const DEFAULT_FORM: ProductInput = {
+  name: '',
+  category: 'Boisées',
+  format: '180g',
+  cost_price: 5,
+  sale_price: 20,
+  stock: 10,
+  is_active: true,
+};
+
+type StatusFilter = 'all' | 'active' | 'inactive';
+
+export function ProductsView({
+  products,
+  loading,
+  onAddProduct,
+  onEditProduct,
+  onDeleteProduct,
+}: ProductsViewProps) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [form, setForm] = useState<ProductInput>({...DEFAULT_FORM});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isModalOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsModalOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isModalOpen]);
+
+  const categories = useMemo(() => {
+    const set = new Set<string>(['Boisées', 'Fraîches', 'Fruitées', 'Gourmandes', 'Coffrets']);
+    products.forEach((p) => {
+      if (p.category) set.add(p.category);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'));
+  }, [products]);
+
+  const filteredProducts = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return products.filter((product) => {
+      if (statusFilter === 'active' && !product.is_active) return false;
+      if (statusFilter === 'inactive' && product.is_active) return false;
+      if (categoryFilter !== 'all' && product.category !== categoryFilter) return false;
+      if (
+        query &&
+        !product.name.toLowerCase().includes(query) &&
+        !product.category.toLowerCase().includes(query) &&
+        !product.format.toLowerCase().includes(query)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [products, searchQuery, categoryFilter, statusFilter]);
+
+  const activeCount = products.filter((p) => p.is_active).length;
+  const lowStockCount = products.filter((p) => p.is_active && p.stock <= 5).length;
+
+  const previewMargin = calculateUnitMargin(form.sale_price, form.cost_price);
+
+  function openCreateModal() {
+    setEditingProduct(null);
+    setForm({...DEFAULT_FORM});
+    setFormError(null);
+    setIsModalOpen(true);
+  }
+
+  function openEditModal(product: Product) {
+    setEditingProduct(product);
+    setForm({
+      name: product.name,
+      category: product.category,
+      format: product.format,
+      cost_price: product.cost_price,
+      sale_price: product.sale_price,
+      stock: product.stock,
+      is_active: product.is_active,
+    });
+    setFormError(null);
+    setIsModalOpen(true);
+  }
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    setFormError(null);
+
+    if (!form.name.trim()) {
+      setFormError('Le nom du produit est requis.');
+      return;
+    }
+    if (form.cost_price < 0 || !Number.isFinite(form.cost_price)) {
+      setFormError('Le coût de revient doit être positif ou nul.');
+      return;
+    }
+    if (form.sale_price <= 0 || !Number.isFinite(form.sale_price)) {
+      setFormError('Le prix de vente doit être supérieur à 0 €.');
+      return;
+    }
+    if (form.stock < 0 || !Number.isFinite(form.stock)) {
+      setFormError('Le stock doit être positif ou nul.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const payload: ProductInput = {
+        ...form,
+        name: form.name.trim(),
+        category: normalizeProductCategory(form.category),
+        format: form.format.trim(),
+      };
+      if (editingProduct) {
+        await onEditProduct(editingProduct.id, payload);
+        setFeedback(`« ${payload.name} » mis à jour.`);
+      } else {
+        await onAddProduct(payload);
+        setFeedback(`« ${payload.name} » ajouté au catalogue.`);
+      }
+      setIsModalOpen(false);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Erreur lors de la sauvegarde.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleDelete(product: Product) {
+    setActionError(null);
+    try {
+      await onDeleteProduct(product.id);
+      setConfirmDeleteId(null);
+      setFeedback(`« ${product.name} » supprimé.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Suppression impossible.');
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-stone-900 dark:text-stone-50">
+            Produits
+          </h1>
+          <p className="mt-1.5 text-sm text-stone-600 dark:text-stone-400 tabular-nums">
+            {products.length} référence{products.length > 1 ? 's' : ''}
+            <span aria-hidden="true"> · </span>
+            {activeCount} active{activeCount > 1 ? 's' : ''}
+            {lowStockCount > 0 && (
+              <>
+                <span aria-hidden="true"> · </span>
+                <span className="text-amber-700 dark:text-amber-400">
+                  {lowStockCount} en stock bas (≤ 5)
+                </span>
+              </>
+            )}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={openCreateModal}
+          className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl bg-amber-500 text-stone-950 text-sm font-semibold hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          <span>Ajouter un produit</span>
+        </button>
+      </div>
+
+      {feedback && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-4 rounded-xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#14161b] px-4 py-3 text-sm text-stone-800 dark:text-stone-200"
+        >
+          <span className="flex items-center gap-2">
+            <Check className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+            {feedback}
+          </span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label="Fermer le message"
+            className="text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {actionError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-4 py-3 text-sm text-red-800 dark:text-red-200"
+        >
+          {actionError}
+        </div>
+      )}
+
+      {/* Search & Filters */}
+      <div className="flex flex-col sm:flex-row gap-3">
+        <div className="relative flex-1">
+          <Search
+            className="h-4 w-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Rechercher par nom, catégorie ou format..."
+            aria-label="Rechercher un produit"
+            className="w-full min-h-[44px] pl-10 pr-4 rounded-xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#14161b] text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+          />
+        </div>
+
+        <div className="relative shrink-0">
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            aria-label="Filtrer par catégorie"
+            className="appearance-none w-full sm:w-auto min-h-[44px] pl-3.5 pr-10 rounded-xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#14161b] text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50 cursor-pointer"
+          >
+            <option value="all">Toutes les catégories</option>
+            {categories.map((cat) => (
+              <option key={cat} value={cat}>
+                {cat}
+              </option>
+            ))}
+          </select>
+          <ChevronDown
+            className="h-4 w-4 absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none"
+            aria-hidden="true"
+          />
+        </div>
+
+        <div
+          role="group"
+          aria-label="Filtrer par statut"
+          className="inline-flex p-1 rounded-xl bg-stone-200/70 dark:bg-white/[0.06] shrink-0"
+        >
+          {(
+            [
+              {id: 'all', label: 'Tous'},
+              {id: 'active', label: 'Actifs'},
+              {id: 'inactive', label: 'Inactifs'},
+            ] as const
+          ).map((option) => {
+            const active = statusFilter === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                onClick={() => setStatusFilter(option.id)}
+                aria-pressed={active}
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-white text-stone-900 shadow-xs dark:bg-[#1e2128] dark:text-stone-50'
+                    : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
+                }`}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Product List */}
+      <section className="rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b] overflow-hidden">
+        {loading ? (
+          <div className="p-8 text-sm text-stone-500 dark:text-stone-400">
+            Chargement du catalogue...
+          </div>
+        ) : filteredProducts.length === 0 ? (
+          <div className="p-10 text-center">
+            <p className="text-sm font-medium text-stone-900 dark:text-stone-100">
+              Aucun produit trouvé
+            </p>
+            <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
+              Modifiez vos filtres ou ajoutez une nouvelle bougie au catalogue.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-stone-200 dark:border-white/[0.07] text-xs font-medium text-stone-500 dark:text-stone-400">
+                    <th className="py-3.5 pl-6 pr-4">Produit</th>
+                    <th className="py-3.5 px-4 text-right">Coût</th>
+                    <th className="py-3.5 px-4 text-right">Prix vente</th>
+                    <th className="py-3.5 px-4 text-right">Marge unitaire</th>
+                    <th className="py-3.5 px-4 text-right">Stock</th>
+                    <th className="py-3.5 px-4">Statut</th>
+                    <th className="py-3.5 pl-4 pr-6 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-200/70 dark:divide-white/[0.06] text-sm">
+                  {filteredProducts.map((product) => {
+                    const margin = calculateUnitMargin(product.sale_price, product.cost_price);
+                    const isConfirming = confirmDeleteId === product.id;
+                    return (
+                      <tr
+                        key={product.id}
+                        className="hover:bg-stone-50 dark:hover:bg-white/[0.02] transition-colors"
+                      >
+                        <td className="py-4 pl-6 pr-4">
+                          <p className="font-medium text-stone-900 dark:text-stone-100">
+                            {product.name}
+                          </p>
+                          <p className="mt-0.5 text-xs text-stone-500 dark:text-stone-400">
+                            {product.category}
+                            {product.format ? ` · ${product.format}` : ''}
+                          </p>
+                        </td>
+                        <td className="py-4 px-4 text-right font-mono tabular-nums text-stone-600 dark:text-stone-400">
+                          {formatCurrency(product.cost_price)}
+                        </td>
+                        <td className="py-4 px-4 text-right font-mono tabular-nums font-medium text-stone-900 dark:text-stone-100">
+                          {formatCurrency(product.sale_price)}
+                        </td>
+                        <td className="py-4 px-4 text-right font-mono tabular-nums">
+                          <span
+                            className={
+                              margin.amount >= 0
+                                ? 'text-amber-700 dark:text-amber-400 font-medium'
+                                : 'text-red-600 dark:text-red-400 font-medium'
+                            }
+                          >
+                            {formatCurrency(margin.amount)}
+                          </span>
+                          <span className="block text-xs text-stone-500 dark:text-stone-400">
+                            {formatPercent(margin.rate)}
+                          </span>
+                        </td>
+                        <td
+                          className={`py-4 px-4 text-right font-mono tabular-nums ${
+                            product.is_active && product.stock <= 5
+                              ? 'text-amber-700 dark:text-amber-400 font-medium'
+                              : 'text-stone-700 dark:text-stone-300'
+                          }`}
+                        >
+                          {product.stock}
+                        </td>
+                        <td className="py-4 px-4 text-xs text-stone-600 dark:text-stone-400">
+                          {product.is_active ? 'Actif' : 'Inactif'}
+                        </td>
+                        <td className="py-4 pl-4 pr-6 text-right">
+                          {isConfirming ? (
+                            <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(product)}
+                                className="min-h-[34px] px-2.5 rounded-lg bg-red-600 text-white text-xs font-medium hover:bg-red-500 cursor-pointer"
+                              >
+                                Supprimer
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="min-h-[34px] px-2.5 rounded-lg border border-stone-200 dark:border-white/10 text-xs text-stone-600 dark:text-stone-300 cursor-pointer"
+                              >
+                                Annuler
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(product)}
+                                aria-label={`Modifier « ${product.name} »`}
+                                className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 hover:bg-stone-100 dark:hover:bg-white/[0.06] cursor-pointer"
+                              >
+                                <Pencil className="h-4 w-4" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(product.id)}
+                                aria-label={`Supprimer « ${product.name} »`}
+                                className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg text-stone-500 hover:text-red-600 dark:text-stone-400 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
+                              >
+                                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile Card Rows */}
+            <div className="md:hidden divide-y divide-stone-200/70 dark:divide-white/[0.06]">
+              {filteredProducts.map((product) => {
+                const margin = calculateUnitMargin(product.sale_price, product.cost_price);
+                const isConfirming = confirmDeleteId === product.id;
+                return (
+                  <div key={product.id} className="p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-stone-900 dark:text-stone-100">
+                          {product.name}
+                        </p>
+                        <p className="mt-0.5 text-xs text-stone-500 dark:text-stone-400">
+                          {product.category}
+                          {product.format ? ` · ${product.format}` : ''}
+                          {' · '}
+                          {product.is_active ? 'Actif' : 'Inactif'}
+                        </p>
+                      </div>
+                      <p className="font-mono tabular-nums text-sm font-semibold text-stone-900 dark:text-stone-100 shrink-0">
+                        {formatCurrency(product.sale_price)}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-4 text-xs">
+                      <div className="text-stone-600 dark:text-stone-400 font-mono tabular-nums">
+                        Coût {formatCurrency(product.cost_price)}
+                        <span aria-hidden="true"> · </span>
+                        <span
+                          className={
+                            margin.amount >= 0
+                              ? 'text-amber-700 dark:text-amber-400 font-medium'
+                              : 'text-red-600 dark:text-red-400 font-medium'
+                          }
+                        >
+                          Marge {formatCurrency(margin.amount)} ({formatPercent(margin.rate)})
+                        </span>
+                      </div>
+                      <span
+                        className={`font-mono tabular-nums shrink-0 ${
+                          product.is_active && product.stock <= 5
+                            ? 'text-amber-700 dark:text-amber-400 font-medium'
+                            : 'text-stone-600 dark:text-stone-300'
+                        }`}
+                      >
+                        Stock {product.stock}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      {isConfirming ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(product)}
+                            className="min-h-[40px] px-3 rounded-lg bg-red-600 text-white text-xs font-medium cursor-pointer"
+                          >
+                            Confirmer la suppression
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="min-h-[40px] px-3 rounded-lg border border-stone-200 dark:border-white/10 text-xs text-stone-600 dark:text-stone-300 cursor-pointer"
+                          >
+                            Annuler
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(product)}
+                            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg border border-stone-200 dark:border-white/10 text-xs font-medium text-stone-700 dark:text-stone-200 cursor-pointer"
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Modifier</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(product.id)}
+                            aria-label={`Supprimer « ${product.name} »`}
+                            className="inline-flex items-center justify-center min-h-[40px] min-w-[40px] rounded-lg border border-stone-200 dark:border-white/10 text-stone-500 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                          >
+                            <Trash2 className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* Product Create / Edit Modal */}
+      {isModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="product-modal-title"
+        >
+          <div className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#14161b] p-6 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-4">
+              <h2
+                id="product-modal-title"
+                className="text-lg font-semibold text-stone-900 dark:text-stone-50"
+              >
+                {editingProduct ? 'Modifier le produit' : 'Nouveau produit'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                aria-label="Fermer la fenêtre produit"
+                className="min-h-[40px] min-w-[40px] -mr-2 inline-flex items-center justify-center rounded-xl text-stone-500 hover:bg-stone-100 dark:hover:bg-white/[0.06] cursor-pointer"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-4">
+              <div>
+                <label
+                  htmlFor="product-name"
+                  className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5"
+                >
+                  Nom du produit
+                </label>
+                <input
+                  id="product-name"
+                  type="text"
+                  required
+                  value={form.name}
+                  onChange={(e) => setForm((f) => ({...f, name: e.target.value}))}
+                  placeholder="Ex. Ambre & Bois de Santal"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="product-category"
+                    className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5"
+                  >
+                    Catégorie
+                  </label>
+                  <input
+                    id="product-category"
+                    type="text"
+                    list="argos-categories"
+                    value={form.category}
+                    onChange={(e) => setForm((f) => ({...f, category: e.target.value}))}
+                    placeholder="Boisées"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                  />
+                  <datalist id="argos-categories">
+                    {categories.map((cat) => (
+                      <option key={cat} value={cat} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="product-format"
+                    className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5"
+                  >
+                    Format
+                  </label>
+                  <input
+                    id="product-format"
+                    type="text"
+                    value={form.format}
+                    onChange={(e) => setForm((f) => ({...f, format: e.target.value}))}
+                    placeholder="180g"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label
+                    htmlFor="product-cost"
+                    className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5"
+                  >
+                    Coût (€)
+                  </label>
+                  <input
+                    id="product-cost"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={form.cost_price}
+                    onChange={(e) =>
+                      setForm((f) => ({...f, cost_price: parseFloat(e.target.value) || 0}))
+                    }
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="product-price"
+                    className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5"
+                  >
+                    Prix vente (€)
+                  </label>
+                  <input
+                    id="product-price"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={form.sale_price}
+                    onChange={(e) =>
+                      setForm((f) => ({...f, sale_price: parseFloat(e.target.value) || 0}))
+                    }
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="product-stock"
+                    className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5"
+                  >
+                    Stock
+                  </label>
+                  <input
+                    id="product-stock"
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={form.stock}
+                    onChange={(e) =>
+                      setForm((f) => ({...f, stock: parseInt(e.target.value, 10) || 0}))
+                    }
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                  />
+                </div>
+              </div>
+
+              {/* Automatic unit margin preview */}
+              <div className="rounded-xl bg-stone-100 dark:bg-white/[0.04] px-4 py-3 flex items-center justify-between gap-4">
+                <span className="text-xs font-medium text-stone-600 dark:text-stone-400">
+                  Marge unitaire calculée
+                </span>
+                <span
+                  className={`font-mono tabular-nums text-sm font-semibold ${
+                    previewMargin.amount >= 0
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-red-600 dark:text-red-400'
+                  }`}
+                >
+                  {formatCurrency(previewMargin.amount)} · {formatPercent(previewMargin.rate)}
+                </span>
+              </div>
+
+              <label className="flex items-center gap-3 pt-1 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={form.is_active}
+                  onChange={(e) => setForm((f) => ({...f, is_active: e.target.checked}))}
+                  className="h-4 w-4 rounded accent-amber-500"
+                />
+                <span className="text-sm text-stone-700 dark:text-stone-300">
+                  Produit actif (visible dans la Caisse)
+                </span>
+              </label>
+
+              {formError && (
+                <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">
+                  {formError}
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-3 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setIsModalOpen(false)}
+                  className="min-h-[44px] px-4 rounded-xl border border-stone-200 dark:border-white/10 text-sm font-medium text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/[0.05] cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="min-h-[44px] px-5 rounded-xl bg-amber-500 text-stone-950 text-sm font-semibold hover:bg-amber-400 disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {submitting
+                    ? 'Enregistrement...'
+                    : editingProduct
+                      ? 'Mettre à jour'
+                      : 'Créer le produit'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,184 @@
+import {useEffect, useState} from 'react';
+import type {TabId} from './types';
+import {useSettings} from './hooks/useSettings';
+import {useTheme} from './hooks/useTheme';
+import {useArgosData} from './hooks/useArgosData';
+import {useSumUpSync} from './hooks/useSumUpSync';
+import {AppShell} from './components/layout/AppShell';
+import {OfflineBanner} from './components/layout/OfflineBanner';
+import {SumUpDiscrepancyBanner} from './components/sumup/SumUpDiscrepancyBanner';
+import {SumUpReconcileModal} from './components/sumup/SumUpReconcileModal';
+import {DashboardView} from './components/dashboard/DashboardView';
+import {SalesView} from './components/sales/SalesView';
+import {ControlView} from './components/control/ControlView';
+import {ProductsView} from './components/products/ProductsView';
+import {SettingsView} from './components/settings/SettingsView';
+
+const VALID_TABS: TabId[] = ['dashboard', 'sales', 'control', 'products', 'settings'];
+
+function getTabFromHash(): TabId {
+  if (typeof window === 'undefined') return 'dashboard';
+  const raw = window.location.hash.replace(/^#\/?/, '').trim();
+  return (VALID_TABS as string[]).includes(raw) ? (raw as TabId) : 'dashboard';
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<TabId>(() => getTabFromHash());
+  const {settings, updateSettings} = useSettings();
+  const {theme, setTheme, toggleTheme} = useTheme();
+  const {
+    mode,
+    products,
+    sales,
+    pendingCount,
+    isSyncingQueue,
+    syncOfflineQueue,
+    channels,
+    activeChannelId,
+    setActiveChannelId,
+    loading,
+    error,
+    refresh,
+    addChannel,
+    addProduct,
+    editProduct,
+    removeProduct,
+    addSale,
+    removeSale,
+    updateSalePaymentMethod,
+    restoreDemoData,
+  } = useArgosData(settings);
+
+  const sumup = useSumUpSync({
+    settings,
+    sales,
+    activeChannelId,
+    onAddSale: addSale,
+    onDeleteSale: removeSale,
+    onUpdateSalePaymentMethod: updateSalePaymentMethod,
+  });
+
+  useEffect(() => {
+    const handleHashChange = () => {
+      setActiveTab(getTabFromHash());
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, []);
+
+  function navigateTo(tab: TabId) {
+    setActiveTab(tab);
+    if (window.location.hash !== `#${tab}`) {
+      window.location.hash = tab;
+    }
+    window.scrollTo({top: 0, behavior: 'auto'});
+  }
+
+  return (
+    <>
+      <AppShell
+        activeTab={activeTab}
+        onSelectTab={navigateTo}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        mode={mode}
+        pendingCount={pendingCount}
+        isSyncingQueue={isSyncingQueue}
+        onSyncQueue={() => void syncOfflineQueue()}
+        sumupDiscrepancyCount={sumup.discrepancies.length}
+        onOpenSumUpReview={sumup.openReview}
+        topBanner={
+          <SumUpDiscrepancyBanner
+            discrepancyCount={sumup.discrepancies.length}
+            bannerDismissed={sumup.bannerDismissed}
+            status={sumup.status}
+            onOpenReview={sumup.openReview}
+            onDismiss={sumup.dismissBanner}
+          />
+        }
+      >
+        {activeTab === 'dashboard' && (
+          <DashboardView
+            sales={sales}
+            channels={channels}
+            mode={mode}
+            theme={theme}
+            loading={loading}
+            error={error}
+            onRefresh={() => void refresh()}
+            onNavigate={navigateTo}
+          />
+        )}
+
+        {activeTab === 'sales' && (
+          <SalesView
+            products={products}
+            sales={sales}
+            channels={channels}
+            activeChannelId={activeChannelId}
+            onSelectChannel={setActiveChannelId}
+            onAddChannel={addChannel}
+            onAddSale={addSale}
+            onDeleteSale={removeSale}
+            onNavigate={navigateTo}
+          />
+        )}
+
+        {activeTab === 'control' && (
+          <ControlView
+            settings={settings}
+            channels={channels}
+            sales={sales}
+            sumupStatus={sumup.status}
+            discrepancyCount={sumup.discrepancies.length}
+            onStartSumUpSync={sumup.startSync}
+            onClearSumUpNotice={sumup.clearNotice}
+            onOpenSumUpReview={sumup.openReview}
+            onAddSale={addSale}
+            onDeleteSale={removeSale}
+          />
+        )}
+
+        {activeTab === 'products' && (
+          <ProductsView
+            products={products}
+            loading={loading}
+            onAddProduct={addProduct}
+            onEditProduct={editProduct}
+            onDeleteProduct={removeProduct}
+          />
+        )}
+
+        {activeTab === 'settings' && (
+          <SettingsView
+            settings={settings}
+            onSaveSettings={updateSettings}
+            theme={theme}
+            onSetTheme={setTheme}
+            mode={mode}
+            onRestoreDemoData={restoreDemoData}
+          />
+        )}
+      </AppShell>
+
+      <SumUpReconcileModal
+        open={sumup.isReviewOpen}
+        discrepancies={sumup.discrepancies}
+        channels={channels}
+        activeChannelId={activeChannelId}
+        onClose={sumup.closeReview}
+        onAddMissing={sumup.resolveAddMissing}
+        onIgnoreMissing={sumup.resolveIgnoreMissing}
+        onDeleteExtra={sumup.resolveDeleteExtra}
+        onSwitchToCash={sumup.resolveSwitchToCash}
+        onKeepExtra={sumup.resolveKeepExtra}
+      />
+
+      <OfflineBanner
+        pendingCount={pendingCount}
+        isSyncingQueue={isSyncingQueue}
+        onSyncQueue={() => void syncOfflineQueue()}
+      />
+    </>
+  );
+}

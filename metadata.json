@@ -1,0 +1,6 @@
+{
+  "name": "Argos",
+  "description": "Pilotage 360° et caisse mobile-first pour votre atelier de bougies artisanales. Suivi du chiffre d'affaires, des marges, des stocks et synchronisation SumUp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
