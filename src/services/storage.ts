@@ -24,6 +24,7 @@ export const SUMUP_ALERT_DISMISSED_KEY = 'argos_sumup_alert_dismissed_v1';
 export const DEFAULT_SETTINGS: ArgosSettings = {
   supabaseUrl: '',
   supabaseKey: '',
+  sumupProxyUrl: '',
   sumupApiKey: '',
   sumupMerchantCode: '',
 };
@@ -36,6 +37,7 @@ export function loadSettings(): ArgosSettings {
     return {
       supabaseUrl: typeof parsed.supabaseUrl === 'string' ? parsed.supabaseUrl : '',
       supabaseKey: typeof parsed.supabaseKey === 'string' ? parsed.supabaseKey : '',
+      sumupProxyUrl: typeof parsed.sumupProxyUrl === 'string' ? parsed.sumupProxyUrl : '',
       sumupApiKey: typeof parsed.sumupApiKey === 'string' ? parsed.sumupApiKey : '',
       sumupMerchantCode:
         typeof parsed.sumupMerchantCode === 'string' ? parsed.sumupMerchantCode : '',
@@ -51,6 +53,7 @@ export function saveSettings(settings: ArgosSettings): void {
     JSON.stringify({
       supabaseUrl: settings.supabaseUrl.trim(),
       supabaseKey: settings.supabaseKey.trim(),
+      sumupProxyUrl: settings.sumupProxyUrl.trim(),
       sumupApiKey: settings.sumupApiKey.trim(),
       sumupMerchantCode: settings.sumupMerchantCode.trim(),
     })

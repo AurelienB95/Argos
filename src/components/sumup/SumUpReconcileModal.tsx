@@ -19,7 +19,7 @@ interface SumUpReconcileModalProps {
   channels: Channel[];
   activeChannelId: string | null;
   onClose: () => void;
-  onAddMissing: (discrepancy: SumUpDiscrepancy) => Promise<void>;
+  onAddMissing: (discrepancy: SumUpDiscrepancy, overrideChannelId?: string | null) => Promise<void>;
   onIgnoreMissing: (discrepancy: SumUpDiscrepancy) => void;
   onDeleteExtra: (discrepancy: SumUpDiscrepancy) => Promise<void>;
   onSwitchToCash: (discrepancy: SumUpDiscrepancy) => Promise<void>;
@@ -41,18 +41,25 @@ export function SumUpReconcileModal({
   const [index, setIndex] = useState(0);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [selectedChannelId, setSelectedChannelId] = useState<string>(activeChannelId ?? '');
 
   useEffect(() => {
     if (open) {
       setActionError(null);
       setIndex(0);
+      setSelectedChannelId(activeChannelId ?? '');
     }
-  }, [open]);
+  }, [activeChannelId, open]);
 
   // Keep index inside bounds as items are resolved one by one
   const safeIndex =
     discrepancies.length === 0 ? 0 : Math.min(index, discrepancies.length - 1);
   const current = discrepancies[safeIndex] ?? null;
+
+  useEffect(() => {
+    if (!current || current.type !== 'missing_in_argos') return;
+    setSelectedChannelId(current.channel_id ?? activeChannelId ?? '');
+  }, [activeChannelId, current]);
 
   useEffect(() => {
     if (!open) return;
@@ -236,25 +243,60 @@ export function SumUpReconcileModal({
 
             {/* Action Buttons */}
             {current.type === 'missing_in_argos' ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void runAction(() => onAddMissing(current))}
-                  className="min-h-[46px] px-4 inline-flex items-center justify-center gap-2 rounded-xl bg-amber-500 text-stone-950 text-sm font-semibold hover:bg-amber-400 disabled:opacity-60 cursor-pointer"
-                >
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  <span>{busy ? 'Ajout…' : 'Ajouter la vente CB'}</span>
-                </button>
+              <div className="space-y-3">
+                {channels.length > 0 && (
+                  <div>
+                    <label
+                      htmlFor="sumup-missing-channel"
+                      className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1"
+                    >
+                      Rattacher au canal
+                    </label>
+                    <select
+                      id="sumup-missing-channel"
+                      value={selectedChannelId}
+                      onChange={(e) => setSelectedChannelId(e.target.value)}
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50 cursor-pointer"
+                    >
+                      <option value="">Direct (aucun canal)</option>
+                      {channels.map((channel) => (
+                        <option key={channel.id} value={channel.id}>
+                          {channel.name} ({getChannelTypeLabel(channel.type)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void runAction(() => onIgnoreMissing(current))}
-                  className="min-h-[46px] px-4 inline-flex items-center justify-center rounded-xl border border-stone-300 dark:border-white/15 bg-white dark:bg-transparent text-sm font-medium text-stone-800 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/[0.06] disabled:opacity-60 cursor-pointer"
-                >
-                  Ignorer
-                </button>
+                <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                  Importée en CB avec un coût matière initial de 0 € (SumUp ne fournit que le
+                  montant encaissé).
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void runAction(() =>
+                        onAddMissing(current, selectedChannelId ? selectedChannelId : null)
+                      )
+                    }
+                    className="min-h-[46px] px-4 inline-flex items-center justify-center gap-2 rounded-xl bg-amber-500 text-stone-950 text-sm font-semibold hover:bg-amber-400 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    <span>{busy ? 'Ajout…' : 'Ajouter la vente CB'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void runAction(() => onIgnoreMissing(current))}
+                    className="min-h-[46px] px-4 inline-flex items-center justify-center rounded-xl border border-stone-300 dark:border-white/15 bg-white dark:bg-transparent text-sm font-medium text-stone-800 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/[0.06] disabled:opacity-60 cursor-pointer"
+                  >
+                    Ignorer
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="space-y-2.5">

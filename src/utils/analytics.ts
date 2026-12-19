@@ -5,11 +5,13 @@ import type {
   ChannelType,
   DashboardStats,
   HourlySalesPoint,
+  PaymentMethod,
   PeriodFilter,
   QueuedSale,
   ReconciliationSummary,
   Sale,
   SumUpDiscrepancy,
+  SumUpMatchedFuzzyPair,
   SumUpTransactionRaw,
 } from '../types';
 
@@ -387,6 +389,27 @@ export interface ParsedSumUpResult {
   ignored: number;
 }
 
+const VALID_SUMUP_STATUSES = new Set(['SUCCESSFUL', 'PAID', 'COMPLETED']);
+
+export function parseSumUpAmount(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? roundCurrency(raw) : NaN;
+  }
+  if (typeof raw === 'string') {
+    const normalized = raw.trim().replace(/\s+/g, '').replace(',', '.');
+    if (!normalized) return NaN;
+    const parsed = Number(normalized);
+    return Number.isFinite(parsed) ? roundCurrency(parsed) : NaN;
+  }
+  return NaN;
+}
+
+export function getDefaultSumUpProxyUrl(supabaseUrl: string): string {
+  const trimmed = supabaseUrl.trim().replace(/\/+$/, '');
+  if (!isValidSupabaseUrl(trimmed)) return '';
+  return `${trimmed}/functions/v1/sumup-proxy`;
+}
+
 export function filterNewSumUpTransactions(
   transactions: SumUpTransactionRaw[],
   existingSumUpIds: Set<string>
@@ -398,15 +421,21 @@ export function filterNewSumUpTransactions(
 
   for (const tx of transactions) {
     const txId = (tx.transaction_code || tx.id || '').trim();
-    const status = (tx.status || '').toUpperCase();
-    const amount = typeof tx.amount === 'number' ? roundCurrency(tx.amount) : NaN;
+    const status = (tx.status || '').trim().toUpperCase();
+    const currency = (tx.currency || '').trim().toUpperCase();
+    const amount = parseSumUpAmount(tx.amount);
 
     if (!txId || !Number.isFinite(amount) || amount <= 0) {
       ignored += 1;
       continue;
     }
 
-    if (status && status !== 'SUCCESSFUL' && status !== 'PAID' && status !== 'COMPLETED') {
+    if (currency && currency !== 'EUR') {
+      ignored += 1;
+      continue;
+    }
+
+    if (status && !VALID_SUMUP_STATUSES.has(status)) {
       ignored += 1;
       continue;
     }
@@ -434,11 +463,15 @@ export function filterNewSumUpTransactions(
 export interface ReconcileSumUpOptions {
   toleranceMs?: number;
   ignoredIds?: Set<string>;
+  oldestTimeMs?: number | null;
+  newestTimeMs?: number | null;
+  hasMore?: boolean;
 }
 
 export interface ReconcileSumUpOutput {
   matchedExact: number;
   matchedFuzzy: number;
+  fuzzyMatches: SumUpMatchedFuzzyPair[];
   ignored: number;
   discrepancies: SumUpDiscrepancy[];
 }
@@ -450,6 +483,14 @@ export function reconcileSumUpTransactions(
 ): ReconcileSumUpOutput {
   const toleranceMs = options.toleranceMs ?? 5 * 60 * 1000;
   const ignoredIds = options.ignoredIds ?? new Set<string>();
+  const explicitOldestMs =
+    typeof options.oldestTimeMs === 'number' && Number.isFinite(options.oldestTimeMs)
+      ? options.oldestTimeMs
+      : null;
+  const explicitNewestMs =
+    typeof options.newestTimeMs === 'number' && Number.isFinite(options.newestTimeMs)
+      ? options.newestTimeMs
+      : null;
 
   const seenTxIds = new Set<string>();
   const validTxs: Array<{
@@ -463,15 +504,21 @@ export function reconcileSumUpTransactions(
 
   for (const tx of transactions) {
     const txId = (tx.transaction_code || tx.id || '').trim();
-    const status = (tx.status || '').toUpperCase();
-    const amount = typeof tx.amount === 'number' ? roundCurrency(tx.amount) : NaN;
+    const status = (tx.status || '').trim().toUpperCase();
+    const currency = (tx.currency || '').trim().toUpperCase();
+    const amount = parseSumUpAmount(tx.amount);
 
     if (!txId || !Number.isFinite(amount) || amount <= 0) {
       ignored += 1;
       continue;
     }
 
-    if (status && status !== 'SUCCESSFUL' && status !== 'PAID' && status !== 'COMPLETED') {
+    if (currency && currency !== 'EUR') {
+      ignored += 1;
+      continue;
+    }
+
+    if (status && !VALID_SUMUP_STATUSES.has(status)) {
       ignored += 1;
       continue;
     }
@@ -498,16 +545,30 @@ export function reconcileSumUpTransactions(
   const oldestTxMs =
     validTxs.length > 0 ? Math.min(...validTxs.map((t) => t.timeMs)) : null;
 
+  const windowStartMs = (() => {
+    if (options.hasMore && oldestTxMs !== null) {
+      return explicitOldestMs !== null ? Math.max(explicitOldestMs, oldestTxMs) : oldestTxMs;
+    }
+    if (explicitOldestMs !== null) return explicitOldestMs;
+    return oldestTxMs;
+  })();
+
+  const windowEndMs = explicitNewestMs;
+
   const cbSales = existingSales.filter((sale) => {
     if (sale.payment_method !== 'CB') return false;
     if (sale.pendingSync) return false;
-    if (oldestTxMs === null) return false;
+    if (windowStartMs === null && windowEndMs === null) return false;
     const saleMs = new Date(sale.created_at).getTime();
-    return Number.isFinite(saleMs) && saleMs >= oldestTxMs - toleranceMs;
+    if (!Number.isFinite(saleMs)) return false;
+    if (windowStartMs !== null && saleMs < windowStartMs - toleranceMs) return false;
+    if (windowEndMs !== null && saleMs > windowEndMs + toleranceMs) return false;
+    return true;
   });
 
   const matchedTxIds = new Set<string>();
   const matchedSaleIds = new Set<string>();
+  const fuzzyMatches: SumUpMatchedFuzzyPair[] = [];
   let matchedExact = 0;
   let matchedFuzzy = 0;
 
@@ -548,6 +609,7 @@ export function reconcileSumUpTransactions(
     if (matchedTxIds.has(pair.txId) || matchedSaleIds.has(pair.saleId)) continue;
     matchedTxIds.add(pair.txId);
     matchedSaleIds.add(pair.saleId);
+    fuzzyMatches.push({sale_id: pair.saleId, sumup_transaction_id: pair.txId});
     matchedFuzzy += 1;
   }
 
@@ -593,7 +655,7 @@ export function reconcileSumUpTransactions(
     (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
   );
 
-  return {matchedExact, matchedFuzzy, ignored, discrepancies};
+  return {matchedExact, matchedFuzzy, fuzzyMatches, ignored, discrepancies};
 }
 
 export function generateUUID(): string {
@@ -725,4 +787,8 @@ export function isValidSupabaseUrl(url: string): boolean {
 export function normalizeProductCategory(category: string): string {
   const trimmed = category.trim();
   return trimmed || 'Classiques';
+}
+
+export function normalizePaymentMethod(raw: unknown): PaymentMethod {
+  return String(raw ?? '').trim().toUpperCase() === 'CB' ? 'CB' : 'Espèces';
 }

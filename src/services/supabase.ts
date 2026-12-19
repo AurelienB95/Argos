@@ -11,7 +11,7 @@ import type {
   Sale,
   SaleItem,
 } from '../types';
-import {isValidSupabaseUrl, roundCurrency} from '../utils/analytics';
+import {isValidSupabaseUrl, normalizePaymentMethod, roundCurrency} from '../utils/analytics';
 
 let cachedClient: SupabaseClient | null = null;
 let cachedSignature = '';
@@ -302,34 +302,72 @@ export async function deleteChannel(client: SupabaseClient, id: string): Promise
   }
 }
 
-export async function fetchSales(client: SupabaseClient): Promise<Sale[]> {
-  let {data, error} = await client
-    .from('sales')
-    .select(
-      'id, total_amount, total_cost, net_margin, payment_method, channel_id, event_name, sumup_transaction_id, created_at, sale_items (id, sale_id, product_id, product_name, quantity, unit_price, unit_cost)'
-    )
-    .order('created_at', {ascending: false})
-    .limit(500);
+export interface FetchSalesOptions {
+  pageSize?: number;
+  maxRows?: number;
+  sinceIso?: string;
+  untilIso?: string;
+}
 
-  // Graceful fallback if an existing Supabase sales table does not yet have channel_id column
-  if (error && error.message.toLowerCase().includes('channel_id')) {
-    const fallback = await client
+export async function fetchSales(
+  client: SupabaseClient,
+  options: FetchSalesOptions = {}
+): Promise<Sale[]> {
+  const pageSize = Math.max(50, Math.min(1000, options.pageSize ?? 500));
+  const maxRows = Math.max(pageSize, options.maxRows ?? 5000);
+  const fullSelect =
+    'id, total_amount, total_cost, net_margin, payment_method, channel_id, event_name, sumup_transaction_id, created_at, sale_items (id, sale_id, product_id, product_name, quantity, unit_price, unit_cost)';
+  const fallbackSelect =
+    'id, total_amount, total_cost, net_margin, payment_method, event_name, sumup_transaction_id, created_at, sale_items (id, sale_id, product_id, product_name, quantity, unit_price, unit_cost)';
+
+  let includeChannelId = true;
+  const rows: Array<Record<string, unknown>> = [];
+
+  for (let offset = 0; offset < maxRows; offset += pageSize) {
+    const upper = Math.min(offset + pageSize - 1, maxRows - 1);
+    let query = client
       .from('sales')
-      .select(
-        'id, total_amount, total_cost, net_margin, payment_method, event_name, sumup_transaction_id, created_at, sale_items (id, sale_id, product_id, product_name, quantity, unit_price, unit_cost)'
-      )
+      .select(includeChannelId ? fullSelect : fallbackSelect)
       .order('created_at', {ascending: false})
-      .limit(500);
-    data = (fallback.data ?? []).map((row) => ({...row, channel_id: null}));
-    error = fallback.error;
+      .range(offset, upper);
+
+    if (options.sinceIso) query = query.gte('created_at', options.sinceIso);
+    if (options.untilIso) query = query.lte('created_at', options.untilIso);
+
+    let {data, error} = await query;
+
+    // Graceful fallback if an existing Supabase sales table does not yet have channel_id column
+    if (includeChannelId && error && error.message.toLowerCase().includes('channel_id')) {
+      includeChannelId = false;
+      let retryQuery = client
+        .from('sales')
+        .select(fallbackSelect)
+        .order('created_at', {ascending: false})
+        .range(offset, upper);
+
+      if (options.sinceIso) retryQuery = retryQuery.gte('created_at', options.sinceIso);
+      if (options.untilIso) retryQuery = retryQuery.lte('created_at', options.untilIso);
+
+      const fallback = await retryQuery;
+      data = (fallback.data ?? []).map((row) => ({...row, channel_id: null}));
+      error = fallback.error;
+    }
+
+    if (error) {
+      throw new Error(`Lecture des ventes impossible : ${error.message}`);
+    }
+
+    const batch = (data ?? []) as Array<Record<string, unknown>>;
+    rows.push(...batch);
+    if (batch.length < pageSize) {
+      break;
+    }
   }
 
-  if (error) {
-    throw new Error(`Lecture des ventes impossible : ${error.message}`);
-  }
-
-  return (data ?? []).map((row) => {
-    const rawItems = Array.isArray(row.sale_items) ? row.sale_items : [];
+  return rows.map((row) => {
+    const rawItems = Array.isArray(row.sale_items)
+      ? (row.sale_items as Array<Record<string, unknown>>)
+      : [];
     const items: SaleItem[] = rawItems.map((item) => ({
       id: String(item.id),
       sale_id: String(item.sale_id),
@@ -340,7 +378,7 @@ export async function fetchSales(client: SupabaseClient): Promise<Sale[]> {
       unit_cost: Number(item.unit_cost ?? 0),
     }));
 
-    const payment = row.payment_method === 'Espèces' ? 'Espèces' : 'CB';
+    const payment = normalizePaymentMethod(row.payment_method);
     const totalAmount = Number(row.total_amount ?? 0);
     const totalCost = Number(row.total_cost ?? 0);
 
@@ -426,7 +464,7 @@ export async function createSale(
         total_amount: Number(existing.data.total_amount ?? totalAmount),
         total_cost: Number(existing.data.total_cost ?? totalCost),
         net_margin: Number(existing.data.net_margin ?? netMargin),
-        payment_method: existing.data.payment_method === 'Espèces' ? 'Espèces' : 'CB',
+        payment_method: normalizePaymentMethod(existing.data.payment_method),
         channel_id: existing.data.channel_id ? String(existing.data.channel_id) : null,
         event_name: existing.data.event_name ? String(existing.data.event_name) : null,
         sumup_transaction_id: existing.data.sumup_transaction_id
@@ -497,7 +535,7 @@ export async function createSale(
     total_amount: Number(saleRow.total_amount ?? totalAmount),
     total_cost: Number(saleRow.total_cost ?? totalCost),
     net_margin: Number(saleRow.net_margin ?? netMargin),
-    payment_method: saleRow.payment_method === 'Espèces' ? 'Espèces' : 'CB',
+    payment_method: normalizePaymentMethod(saleRow.payment_method),
     channel_id: saleRow.channel_id ? String(saleRow.channel_id) : payload.channel_id ?? null,
     event_name: saleRow.event_name ? String(saleRow.event_name) : null,
     sumup_transaction_id: saleRow.sumup_transaction_id
@@ -530,6 +568,22 @@ export async function updateSalePaymentMethod(
     .eq('id', id);
   if (error) {
     throw new Error(`Mise à jour du mode de paiement impossible : ${error.message}`);
+  }
+}
+
+export async function linkSaleSumUpTransaction(
+  client: SupabaseClient,
+  id: string,
+  sumupTransactionId: string
+): Promise<void> {
+  const cleaned = sumupTransactionId.trim();
+  if (!cleaned) return;
+  const {error} = await client
+    .from('sales')
+    .update({sumup_transaction_id: cleaned})
+    .eq('id', id);
+  if (error) {
+    throw new Error(`Association de l’ID SumUp impossible : ${error.message}`);
   }
 }
 

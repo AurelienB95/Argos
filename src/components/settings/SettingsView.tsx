@@ -13,6 +13,7 @@ import {
 import type {ArgosSettings, ThemeMode} from '../../types';
 import type {DataSourceMode} from '../../hooks/useArgosData';
 import {SUPABASE_SCHEMA_SQL, testSupabaseConnection} from '../../services/supabase';
+import {getDefaultSumUpProxyUrl} from '../../utils/analytics';
 import {PWAInstallButton} from '../layout/PWAInstallButton';
 
 interface SettingsViewProps {
@@ -253,19 +254,75 @@ export function SettingsView({
               Terminal SumUp
             </h2>
             <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
-              Utilisé par le bouton « Synchroniser SumUp » dans la Caisse. Note : depuis un
-              hébergement statique (GitHub Pages), l’API SumUp peut bloquer les appels directs par
-              CORS.
+              Utilisé par le bouton « Synchroniser SumUp » dans Contrôle. Sur GitHub Pages,
+              utilisez la Supabase Edge Function proxy pour éviter les blocages CORS et garder
+              votre clé SumUp hors du navigateur. Toutes les transactions SumUp sont considérées
+              comme des paiements CB.
             </p>
           </div>
 
           <div className="space-y-4">
             <div>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="sumup-proxy-url"
+                  className="block text-xs font-medium text-stone-600 dark:text-stone-300"
+                >
+                  URL du Proxy SumUp (recommandé)
+                </label>
+                {draft.supabaseUrl.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const suggested = getDefaultSumUpProxyUrl(draft.supabaseUrl);
+                      if (suggested) {
+                        setDraft((d) => ({...d, sumupProxyUrl: suggested}));
+                      }
+                    }}
+                    className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                  >
+                    Utiliser l’Edge Function Supabase
+                  </button>
+                )}
+              </div>
+              <input
+                id="sumup-proxy-url"
+                type="url"
+                value={draft.sumupProxyUrl}
+                onChange={(e) => setDraft((d) => ({...d, sumupProxyUrl: e.target.value}))}
+                placeholder="https://votre-projet.supabase.co/functions/v1/sumup-proxy"
+                className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono text-xs sm:text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+              />
+              <p className="mt-1.5 text-[11px] text-stone-500 dark:text-stone-400">
+                Avec le proxy, la clé SumUp se configure dans les secrets Supabase (
+                <code className="font-mono">SUMUP_API_KEY</code>) — voir{' '}
+                <code className="font-mono">supabase/functions/README.md</code>.
+              </p>
+            </div>
+
+            <div>
+              <label
+                htmlFor="sumup-merchant-code"
+                className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5"
+              >
+                SumUp Merchant Code (optionnel — active l’API v2.1)
+              </label>
+              <input
+                id="sumup-merchant-code"
+                type="text"
+                value={draft.sumupMerchantCode}
+                onChange={(e) => setDraft((d) => ({...d, sumupMerchantCode: e.target.value}))}
+                placeholder="Ex. M1A2B3C4"
+                className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono text-xs sm:text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+              />
+            </div>
+
+            <div>
               <label
                 htmlFor="sumup-api-key"
                 className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5"
               >
-                SumUp API Key (token personnel)
+                SumUp API Key (mode direct uniquement — ignorée si un proxy est renseigné)
               </label>
               <div className="relative">
                 <input
@@ -289,23 +346,6 @@ export function SettingsView({
                   )}
                 </button>
               </div>
-            </div>
-
-            <div>
-              <label
-                htmlFor="sumup-merchant-code"
-                className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5"
-              >
-                SumUp Merchant Code
-              </label>
-              <input
-                id="sumup-merchant-code"
-                type="text"
-                value={draft.sumupMerchantCode}
-                onChange={(e) => setDraft((d) => ({...d, sumupMerchantCode: e.target.value}))}
-                placeholder="Ex. M1A2B3C4"
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono text-xs sm:text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
-              />
             </div>
           </div>
         </section>

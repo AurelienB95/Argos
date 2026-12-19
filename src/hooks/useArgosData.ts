@@ -37,6 +37,7 @@ import {
   fetchSales as sbFetchSales,
   getSupabaseClient,
   isSupabaseConfigured,
+  linkSaleSumUpTransaction as sbLinkSaleSumUpTransaction,
   updateChannel as sbUpdateChannel,
   updateProduct as sbUpdateProduct,
   updateSalePaymentMethod as sbUpdateSalePaymentMethod,
@@ -563,6 +564,52 @@ export function useArgosData(settings: ArgosSettings) {
     [offlineQueue, settings, usingSupabase]
   );
 
+  const linkSaleSumUpId = useCallback(
+    async (id: string, sumupTransactionId: string): Promise<void> => {
+      const cleaned = sumupTransactionId.trim();
+      if (!cleaned) return;
+      setError(null);
+
+      if (offlineQueue.some((item) => item.id === id)) {
+        setOfflineQueue((prev) => {
+          const next = prev.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  payload: {...item.payload, sumup_transaction_id: cleaned},
+                  sale: {...item.sale, sumup_transaction_id: cleaned},
+                }
+              : item
+          );
+          saveOfflineQueue(next);
+          return next;
+        });
+        return;
+      }
+
+      if (!usingSupabase) {
+        setSales((prev) => {
+          const next = prev.map((sale) =>
+            sale.id === id ? {...sale, sumup_transaction_id: cleaned} : sale
+          );
+          saveLocalSales(next);
+          return next;
+        });
+        return;
+      }
+
+      const client = getSupabaseClient(settings);
+      if (!client) throw new Error('Supabase non configuré.');
+      await sbLinkSaleSumUpTransaction(client, id, cleaned);
+      setSales((prev) =>
+        prev.map((sale) =>
+          sale.id === id ? {...sale, sumup_transaction_id: cleaned} : sale
+        )
+      );
+    },
+    [offlineQueue, settings, usingSupabase]
+  );
+
   const restoreDemoData = useCallback(() => {
     if (usingSupabase) return;
     const restored = resetLocalDemoData();
@@ -608,6 +655,7 @@ export function useArgosData(settings: ArgosSettings) {
     addSale,
     removeSale,
     updateSalePaymentMethod,
+    linkSaleSumUpId,
     restoreDemoData,
   };
 }

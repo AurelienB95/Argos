@@ -46,6 +46,7 @@ export default function App() {
     addSale,
     removeSale,
     updateSalePaymentMethod,
+    linkSaleSumUpId,
     restoreDemoData,
   } = useArgosData(settings);
 
@@ -56,6 +57,7 @@ export default function App() {
     onAddSale: addSale,
     onDeleteSale: removeSale,
     onUpdateSalePaymentMethod: updateSalePaymentMethod,
+    onLinkSaleSumUpId: linkSaleSumUpId,
   });
 
   useEffect(() => {
@@ -126,7 +128,6 @@ export default function App() {
 
         {activeTab === 'control' && (
           <ControlView
-            settings={settings}
             channels={channels}
             sales={sales}
             sumupStatus={sumup.status}
@@ -134,7 +135,6 @@ export default function App() {
             onStartSumUpSync={sumup.startSync}
             onClearSumUpNotice={sumup.clearNotice}
             onOpenSumUpReview={sumup.openReview}
-            onAddSale={addSale}
             onDeleteSale={removeSale}
           />
         )}

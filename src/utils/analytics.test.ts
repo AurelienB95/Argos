@@ -10,8 +10,11 @@ import {
   filterNewSumUpTransactions,
   filterSalesByPeriod,
   generateUUID,
+  getDefaultSumUpProxyUrl,
   isValidSupabaseUrl,
   mergeSalesWithQueue,
+  normalizePaymentMethod,
+  parseSumUpAmount,
   reconcileSumUpTransactions,
 } from './analytics';
 import type {Channel, Product, QueuedSale, Sale} from '../types';
@@ -520,4 +523,91 @@ test('reconcileSumUpTransactions respects ±5 minute tolerance strictly', () => 
   assert.equal(result.matchedExact, 0);
   assert.equal(result.matchedFuzzy, 0);
   assert.equal(result.discrepancies.length, 2);
+});
+
+test('normalizePaymentMethod returns CB only for uppercase-trimmed CB and Espèces otherwise', () => {
+  assert.equal(normalizePaymentMethod('CB'), 'CB');
+  assert.equal(normalizePaymentMethod('cb'), 'CB');
+  assert.equal(normalizePaymentMethod('  Cb  '), 'CB');
+  assert.equal(normalizePaymentMethod('Espèces'), 'Espèces');
+  assert.equal(normalizePaymentMethod('especes'), 'Espèces');
+  assert.equal(normalizePaymentMethod('CASH'), 'Espèces');
+  assert.equal(normalizePaymentMethod(''), 'Espèces');
+  assert.equal(normalizePaymentMethod(null), 'Espèces');
+  assert.equal(normalizePaymentMethod(undefined), 'Espèces');
+});
+
+test('parseSumUpAmount handles numbers, decimal strings, commas, and invalid values', () => {
+  assert.equal(parseSumUpAmount(22.5), 22.5);
+  assert.equal(parseSumUpAmount('22.50'), 22.5);
+  assert.equal(parseSumUpAmount(' 19,95 '), 19.95);
+  assert.ok(Number.isNaN(parseSumUpAmount('')));
+  assert.ok(Number.isNaN(parseSumUpAmount('abc')));
+  assert.ok(Number.isNaN(parseSumUpAmount(null)));
+});
+
+test('getDefaultSumUpProxyUrl derives Edge Function URL from Supabase project URL', () => {
+  assert.equal(
+    getDefaultSumUpProxyUrl('https://abcxyz.supabase.co/'),
+    'https://abcxyz.supabase.co/functions/v1/sumup-proxy'
+  );
+  assert.equal(
+    getDefaultSumUpProxyUrl('https://abcxyz.supabase.co'),
+    'https://abcxyz.supabase.co/functions/v1/sumup-proxy'
+  );
+  assert.equal(getDefaultSumUpProxyUrl('not-a-url'), '');
+});
+
+test('reconcileSumUpTransactions returns fuzzyMatches, parses string amounts, ignores refunds/non-EUR, and respects explicit date bounds', () => {
+  const baseMs = Date.parse('2026-12-10T10:00:00.000Z');
+  const iso = (offsetMin: number) => new Date(baseMs + offsetMin * 60_000).toISOString();
+
+  const existingSales: Sale[] = [
+    makeSale({
+      id: 'sale-link',
+      total_amount: 25.5,
+      payment_method: 'CB',
+      sumup_transaction_id: null,
+      created_at: iso(2),
+    }),
+    makeSale({
+      id: 'sale-extra-in-range',
+      total_amount: 12,
+      payment_method: 'CB',
+      sumup_transaction_id: null,
+      created_at: iso(30),
+    }),
+    makeSale({
+      id: 'sale-after-range',
+      total_amount: 40,
+      payment_method: 'CB',
+      sumup_transaction_id: null,
+      created_at: iso(180),
+    }),
+  ];
+
+  const txs = [
+    {transaction_code: 'TX-STR', amount: '25,50', status: 'SUCCESSFUL', currency: 'EUR', timestamp: iso(0)},
+    {transaction_code: 'TX-USD', amount: 12, status: 'SUCCESSFUL', currency: 'USD', timestamp: iso(30)},
+    {transaction_code: 'TX-REFUND', amount: 25.5, status: 'REFUNDED', currency: 'EUR', timestamp: iso(5)},
+  ];
+
+  const result = reconcileSumUpTransactions(txs, existingSales, {
+    oldestTimeMs: baseMs,
+    newestTimeMs: baseMs + 60 * 60_000,
+  });
+
+  assert.equal(result.matchedExact, 0);
+  assert.equal(result.matchedFuzzy, 1);
+  assert.deepEqual(result.fuzzyMatches, [{sale_id: 'sale-link', sumup_transaction_id: 'TX-STR'}]);
+  assert.equal(result.ignored, 2);
+  assert.equal(result.discrepancies.length, 1);
+  assert.equal(result.discrepancies[0].sale_id, 'sale-extra-in-range');
+
+  // Empty SumUp response inside an explicit date range still surfaces Argos CB sales from that range
+  const emptyRangeResult = reconcileSumUpTransactions([], existingSales, {
+    oldestTimeMs: baseMs,
+    newestTimeMs: baseMs + 60 * 60_000,
+  });
+  assert.equal(emptyRangeResult.discrepancies.length, 2);
 });

@@ -11,11 +11,10 @@ import {
   X,
 } from 'lucide-react';
 import type {
-  ArgosSettings,
   Channel,
-  NewSalePayload,
   PaymentMethod,
   Sale,
+  SumUpDateRange,
   SumUpSyncStatus,
 } from '../../types';
 import {
@@ -29,15 +28,13 @@ import {
 import {ConfirmDialog} from '../common/ConfirmDialog';
 
 interface ControlViewProps {
-  settings: ArgosSettings;
   channels: Channel[];
   sales: Sale[];
   sumupStatus: SumUpSyncStatus;
   discrepancyCount: number;
-  onStartSumUpSync: () => void;
+  onStartSumUpSync: (dateRange?: SumUpDateRange) => void;
   onClearSumUpNotice: () => void;
   onOpenSumUpReview: () => void;
-  onAddSale: (payload: NewSalePayload) => Promise<Sale>;
   onDeleteSale: (id: string) => Promise<void>;
 }
 
@@ -56,6 +53,8 @@ export function ControlView({
   const [channelFilter, setChannelFilter] = useState<string>('all');
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [syncFromDate, setSyncFromDate] = useState('');
+  const [syncToDate, setSyncToDate] = useState('');
 
   const [saleToDelete, setSaleToDelete] = useState<Sale | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -105,10 +104,23 @@ export function ControlView({
     }
   }
 
+  function handleTriggerSync() {
+    const range: SumUpDateRange = {};
+    if (syncFromDate) {
+      range.oldestTime = new Date(`${syncFromDate}T00:00:00`).toISOString();
+    }
+    if (syncToDate) {
+      range.newestTime = new Date(`${syncToDate}T23:59:59.999`).toISOString();
+    }
+    onStartSumUpSync(
+      range.oldestTime || range.newestTime ? range : undefined
+    );
+  }
+
   return (
     <div className="space-y-8">
       {/* Header + SumUp Sync */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
         <div>
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-stone-900 dark:text-stone-50">
             Contrôle
@@ -119,6 +131,46 @@ export function ControlView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 rounded-xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#14161b] px-2.5 min-h-[44px]">
+            <label htmlFor="sumup-sync-from" className="text-[11px] text-stone-500 dark:text-stone-400 whitespace-nowrap">
+              Du
+            </label>
+            <input
+              id="sumup-sync-from"
+              type="date"
+              value={syncFromDate}
+              max={syncToDate || undefined}
+              onChange={(e) => setSyncFromDate(e.target.value)}
+              aria-label="Date de début de synchro SumUp"
+              className="bg-transparent text-xs text-stone-900 dark:text-stone-100 focus:outline-none"
+            />
+            <label htmlFor="sumup-sync-to" className="text-[11px] text-stone-500 dark:text-stone-400 whitespace-nowrap pl-1">
+              Au
+            </label>
+            <input
+              id="sumup-sync-to"
+              type="date"
+              value={syncToDate}
+              min={syncFromDate || undefined}
+              onChange={(e) => setSyncToDate(e.target.value)}
+              aria-label="Date de fin de synchro SumUp"
+              className="bg-transparent text-xs text-stone-900 dark:text-stone-100 focus:outline-none"
+            />
+            {(syncFromDate || syncToDate) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSyncFromDate('');
+                  setSyncToDate('');
+                }}
+                aria-label="Effacer la plage de dates SumUp"
+                className="text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer pl-0.5"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
           {discrepancyCount > 0 && (
             <button
               type="button"
@@ -133,7 +185,7 @@ export function ControlView({
 
           <button
             type="button"
-            onClick={onStartSumUpSync}
+            onClick={handleTriggerSync}
             disabled={sumupStatus.syncing}
             className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl bg-amber-500 text-stone-950 text-sm font-semibold hover:bg-amber-400 disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer"
           >

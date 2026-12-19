@@ -9,6 +9,7 @@ export function useSettings() {
     const cleaned: ArgosSettings = {
       supabaseUrl: next.supabaseUrl.trim(),
       supabaseKey: next.supabaseKey.trim(),
+      sumupProxyUrl: next.sumupProxyUrl.trim(),
       sumupApiKey: next.sumupApiKey.trim(),
       sumupMerchantCode: next.sumupMerchantCode.trim(),
     };

@@ -13,6 +13,7 @@ export type SalesViewMode = 'cards' | 'list';
 export interface ArgosSettings {
   supabaseUrl: string;
   supabaseKey: string;
+  sumupProxyUrl: string;
   sumupApiKey: string;
   sumupMerchantCode: string;
 }
@@ -118,7 +119,7 @@ export interface CartEntry {
 export interface SumUpTransactionRaw {
   id?: string;
   transaction_code?: string;
-  amount?: number;
+  amount?: number | string;
   currency?: string;
   timestamp?: string;
   status?: string;
@@ -127,13 +128,21 @@ export interface SumUpTransactionRaw {
   simple_payment_type?: string;
 }
 
-export interface SumUpSyncResult {
-  fetched: number;
-  imported: number;
-  duplicates: number;
-  ignored: number;
-  corsBlocked: boolean;
-  message: string;
+export interface SumUpLinkRaw {
+  rel?: string;
+  href?: string;
+}
+
+export interface SumUpDateRange {
+  oldestTime?: string;
+  newestTime?: string;
+  limit?: number;
+  maxPages?: number;
+}
+
+export interface SumUpMatchedFuzzyPair {
+  sale_id: string;
+  sumup_transaction_id: string;
 }
 
 export type SumUpDiscrepancyType = 'missing_in_argos' | 'extra_in_argos';
@@ -152,12 +161,18 @@ export interface SumUpDiscrepancy {
 }
 
 export interface SumUpReconciliationResult {
+  ok: boolean;
+  error?: string;
   fetched: number;
+  pagesFetched: number;
+  hasMore: boolean;
   matchedExact: number;
   matchedFuzzy: number;
+  fuzzyMatches: SumUpMatchedFuzzyPair[];
   ignored: number;
   discrepancies: SumUpDiscrepancy[];
   corsBlocked: boolean;
+  usedProxy: boolean;
   message: string;
 }
 
@@ -166,6 +181,8 @@ export interface SumUpSyncStatus {
   lastSyncedAt: string | null;
   lastMessage: string | null;
   lastKind: 'success' | 'warning' | 'error' | null;
+  hasMore: boolean;
+  pagesFetched: number;
 }
 
 export interface DashboardStats {
