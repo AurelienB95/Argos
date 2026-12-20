@@ -58,7 +58,7 @@ export function SumUpReconcileModal({
   const [actionError, setActionError] = useState<string | null>(null);
   const [selectedChannelId, setSelectedChannelId] = useState<string>(activeChannelId ?? '');
   const [fallbackChannelId, setFallbackChannelId] = useState<string>(activeChannelId ?? '');
-  const [bulkMode, setBulkMode] = useState<'auto' | 'single'>('auto');
+  const [bulkModeChoice, setBulkModeChoice] = useState<'auto' | 'single' | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -68,16 +68,8 @@ export function SumUpReconcileModal({
       setIndex(0);
       setSelectedChannelId(activeChannelId ?? '');
       setFallbackChannelId(activeChannelId ?? '');
-      const hasAnyMatch = discrepancies.some(
-        (d) =>
-          d.type === 'missing_in_argos' &&
-          Boolean(d.sumup_transaction_id) &&
-          findChannelForDate(d.created_at, channels) !== null
-      );
-      setBulkMode(hasAnyMatch ? 'auto' : 'single');
+      setBulkModeChoice(null);
     }
-    // Only reset modal mode/index when opened or active channel changes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeChannelId, open]);
 
   // Keep index inside bounds as items are resolved one by one
@@ -133,7 +125,7 @@ export function SumUpReconcileModal({
     fallbackChannelId || null
   );
   const effectiveBulkMode: 'auto' | 'single' =
-    autoSummary.matchedCount > 0 ? bulkMode : 'single';
+    autoSummary.matchedCount > 0 ? bulkModeChoice ?? 'auto' : 'single';
   const bulkTargetChannelId =
     current?.type === 'missing_in_argos'
       ? selectedChannelId || null
@@ -454,7 +446,7 @@ export function SumUpReconcileModal({
                       type="button"
                       disabled={busy}
                       aria-pressed={effectiveBulkMode === 'auto'}
-                      onClick={() => setBulkMode('auto')}
+                      onClick={() => setBulkModeChoice('auto')}
                       className={`min-h-[34px] px-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                         effectiveBulkMode === 'auto'
                           ? 'bg-white dark:bg-[#1d2028] text-stone-900 dark:text-stone-100 shadow-sm'
@@ -467,7 +459,7 @@ export function SumUpReconcileModal({
                       type="button"
                       disabled={busy}
                       aria-pressed={effectiveBulkMode === 'single'}
-                      onClick={() => setBulkMode('single')}
+                      onClick={() => setBulkModeChoice('single')}
                       className={`min-h-[34px] px-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                         effectiveBulkMode === 'single'
                           ? 'bg-white dark:bg-[#1d2028] text-stone-900 dark:text-stone-100 shadow-sm'

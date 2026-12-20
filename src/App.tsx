@@ -12,9 +12,10 @@ import {DashboardView} from './components/dashboard/DashboardView';
 import {SalesView} from './components/sales/SalesView';
 import {ControlView} from './components/control/ControlView';
 import {ProductsView} from './components/products/ProductsView';
+import {ChannelsView} from './components/channels/ChannelsView';
 import {SettingsView} from './components/settings/SettingsView';
 
-const VALID_TABS: TabId[] = ['dashboard', 'sales', 'control', 'products', 'settings'];
+const VALID_TABS: TabId[] = ['dashboard', 'sales', 'control', 'products', 'channels', 'settings'];
 
 function getTabFromHash(): TabId {
   if (typeof window === 'undefined') return 'dashboard';
@@ -41,6 +42,8 @@ export default function App() {
     error,
     refresh,
     addChannel,
+    editChannel,
+    removeChannel,
     addProduct,
     editProduct,
     removeProduct,
@@ -148,6 +151,19 @@ export default function App() {
             onAddProduct={addProduct}
             onEditProduct={editProduct}
             onDeleteProduct={removeProduct}
+          />
+        )}
+
+        {activeTab === 'channels' && (
+          <ChannelsView
+            channels={channels}
+            sales={sales}
+            activeChannelId={activeChannelId}
+            loading={loading}
+            onSelectActiveChannel={setActiveChannelId}
+            onAddChannel={addChannel}
+            onEditChannel={editChannel}
+            onDeleteChannel={removeChannel}
           />
         )}
 

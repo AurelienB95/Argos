@@ -243,9 +243,23 @@ export function useArgosData(settings: ArgosSettings) {
         setChannels((prev) => {
           const next = prev.map((channel) => {
             if (channel.id !== id) return channel;
+            const nextType = input.type ?? channel.type;
+            const nextStandFee =
+              nextType === 'market'
+                ? roundCurrency(Math.max(0, input.stand_fee ?? channel.stand_fee))
+                : 0;
+            const nextCommission =
+              nextType === 'consignment'
+                ? roundCurrency(
+                    Math.max(0, Math.min(100, input.commission_rate ?? channel.commission_rate))
+                  )
+                : 0;
             updated = {
               ...channel,
               ...input,
+              type: nextType,
+              stand_fee: nextStandFee,
+              commission_rate: nextCommission,
               name: input.name !== undefined ? input.name.trim() : channel.name,
             };
             return updated;

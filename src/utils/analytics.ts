@@ -926,8 +926,93 @@ export function normalizeProductCategory(category: string): string {
   return trimmed || 'Classiques';
 }
 
+const CARD_PAYMENT_ALIASES = new Set([
+  'cb',
+  'card',
+  'carte',
+  'carte bancaire',
+  'carte_bancaire',
+  'carte-bancaire',
+  'credit card',
+  'debit card',
+]);
+
+const CASH_PAYMENT_ALIASES = new Set([
+  'especes',
+  'espèces',
+  'espece',
+  'espèce',
+  'cash',
+  'liquide',
+]);
+
+const DEFAULT_CARD_DB_CANDIDATES = [
+  'CB',
+  'cb',
+  'card',
+  'carte',
+  'Carte',
+  'Carte Bancaire',
+  'Carte bancaire',
+  'CARD',
+  'CARTE',
+];
+
+const DEFAULT_CASH_DB_CANDIDATES = [
+  'Espèces',
+  'especes',
+  'espece',
+  'espèces',
+  'cash',
+  'Cash',
+  'ESPECES',
+  'Especes',
+  'CASH',
+];
+
 export function normalizePaymentMethod(raw: unknown): PaymentMethod {
-  return String(raw ?? '').trim().toUpperCase() === 'CB' ? 'CB' : 'Espèces';
+  const normalized = String(raw ?? '').trim().toLowerCase();
+  if (CARD_PAYMENT_ALIASES.has(normalized)) return 'CB';
+  return 'Espèces';
+}
+
+export function getPaymentMethodCandidates(
+  method: PaymentMethod,
+  observedValues: string[] = []
+): string[] {
+  const allowedAliases = method === 'CB' ? CARD_PAYMENT_ALIASES : CASH_PAYMENT_ALIASES;
+  const defaults = method === 'CB' ? DEFAULT_CARD_DB_CANDIDATES : DEFAULT_CASH_DB_CANDIDATES;
+  const result: string[] = [];
+  const seen = new Set<string>();
+
+  for (const raw of observedValues) {
+    const cleaned = raw.trim();
+    if (!cleaned || seen.has(cleaned)) continue;
+    if (allowedAliases.has(cleaned.toLowerCase())) {
+      seen.add(cleaned);
+      result.push(cleaned);
+    }
+  }
+
+  for (const candidate of defaults) {
+    if (!seen.has(candidate)) {
+      seen.add(candidate);
+      result.push(candidate);
+    }
+  }
+
+  return result;
+}
+
+export function isPaymentMethodCheckError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const candidate = err as {code?: unknown; message?: unknown};
+  const code = typeof candidate.code === 'string' ? candidate.code.trim() : '';
+  const message = typeof candidate.message === 'string' ? candidate.message.toLowerCase() : '';
+  return (
+    (code === '23514' || message.includes('check constraint')) &&
+    (message.includes('sales_payment_method_check') || message.includes('payment_method'))
+  );
 }
 
 export function toSaleItemPaymentMethod(method: PaymentMethod): 'cb' | 'especes' {

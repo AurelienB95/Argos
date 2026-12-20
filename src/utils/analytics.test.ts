@@ -13,8 +13,10 @@ import {
   formatSaleItemPaymentMethod,
   generateUUID,
   getDefaultSumUpProxyUrl,
+  getPaymentMethodCandidates,
   groupDiscrepanciesByAutoChannel,
   isLikelyNetworkError,
+  isPaymentMethodCheckError,
   isValidSupabaseUrl,
   mergeSalesWithQueue,
   normalizePaymentMethod,
@@ -802,3 +804,37 @@ test('groupDiscrepanciesByAutoChannel summarizes auto-matched and fallback group
   assert.equal(summary.groups[1].isAutoMatched, false);
 });
 
+test('normalizePaymentMethod recognizes card/cb aliases and getPaymentMethodCandidates prioritizes observed DB values', () => {
+  assert.equal(normalizePaymentMethod('CB'), 'CB');
+  assert.equal(normalizePaymentMethod('cb'), 'CB');
+  assert.equal(normalizePaymentMethod('card'), 'CB');
+  assert.equal(normalizePaymentMethod('Carte Bancaire'), 'CB');
+  assert.equal(normalizePaymentMethod('carte'), 'CB');
+  assert.equal(normalizePaymentMethod('especes'), 'Espèces');
+  assert.equal(normalizePaymentMethod('Espèces'), 'Espèces');
+  assert.equal(normalizePaymentMethod('cash'), 'Espèces');
+
+  const cardCandidates = getPaymentMethodCandidates('CB', ['especes', 'cb', 'cash']);
+  assert.equal(cardCandidates[0], 'cb');
+  assert.equal(cardCandidates.includes('especes'), false);
+  assert.equal(cardCandidates.includes('cash'), false);
+
+  const cashCandidates = getPaymentMethodCandidates('Espèces', ['cb', 'cash']);
+  assert.equal(cashCandidates[0], 'cash');
+  assert.equal(cashCandidates.includes('cb'), false);
+
+  assert.equal(
+    isPaymentMethodCheckError({
+      code: '23514',
+      message: 'new row for relation "sales" violates check constraint "sales_payment_method_check"',
+    }),
+    true
+  );
+  assert.equal(
+    isPaymentMethodCheckError({
+      code: '23505',
+      message: 'duplicate key value violates unique constraint',
+    }),
+    false
+  );
+});

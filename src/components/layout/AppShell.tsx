@@ -7,6 +7,7 @@ import {
   Package,
   ReceiptText,
   Settings,
+  Store,
   Sun,
   Wifi,
   WifiOff,
@@ -36,6 +37,7 @@ const NAV_ITEMS: Array<{id: TabId; label: string; icon: typeof LayoutDashboard}>
   {id: 'sales', label: 'Caisse', icon: ReceiptText},
   {id: 'control', label: 'Contrôle', icon: ClipboardCheck},
   {id: 'products', label: 'Produits', icon: Package},
+  {id: 'channels', label: 'Canaux', icon: Store},
   {id: 'settings', label: 'Réglages', icon: Settings},
 ];
 
@@ -44,6 +46,7 @@ const TAB_TITLES: Record<TabId, string> = {
   sales: 'Caisse',
   control: 'Contrôle',
   products: 'Produits',
+  channels: 'Canaux',
   settings: 'Réglages',
 };
 
@@ -227,7 +230,7 @@ export function AppShell({
         aria-label="Navigation mobile"
         className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-stone-200 dark:border-white/[0.08] bg-white/95 dark:bg-[#111318]/95 backdrop-blur-md pb-safe"
       >
-        <div className="grid grid-cols-5 h-16">
+        <div className="grid grid-cols-6 h-16">
           {NAV_ITEMS.map(({id, label, icon: Icon}) => {
             const isActive = activeTab === id;
             return (
@@ -236,14 +239,14 @@ export function AppShell({
                 type="button"
                 onClick={() => onSelectTab(id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors cursor-pointer whitespace-nowrap ${
+                className={`flex flex-col items-center justify-center gap-1 min-h-[44px] px-0.5 transition-colors cursor-pointer whitespace-nowrap ${
                   isActive
                     ? 'text-amber-600 dark:text-amber-400'
                     : 'text-stone-500 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
                 }`}
               >
                 <Icon className="h-5 w-5" strokeWidth={isActive ? 2.25 : 1.75} aria-hidden="true" />
-                <span className="text-[11px] font-medium tracking-tight">{label}</span>
+                <span className="text-[10px] sm:text-[11px] font-medium tracking-tight">{label}</span>
               </button>
             );
           })}

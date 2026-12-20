@@ -257,7 +257,11 @@ export function useSumUpSync({
       return {
         payment_method: 'CB',
         channel_id: chosenChannelId,
-        event_name: chosenChannel?.name || discrepancy.event_name || 'Import SumUp',
+        event_name:
+          chosenChannel?.name ||
+          (overrideChannelId === null
+            ? 'Import SumUp'
+            : discrepancy.event_name || 'Import SumUp'),
         sumup_transaction_id: discrepancy.sumup_transaction_id ?? null,
         created_at: discrepancy.created_at,
         items: [

@@ -12,6 +12,8 @@ import type {
   SaleItem,
 } from '../types';
 import {
+  getPaymentMethodCandidates,
+  isPaymentMethodCheckError,
   isValidSupabaseUrl,
   normalizePaymentMethod,
   normalizeSaleItemPaymentMethod,
@@ -21,6 +23,51 @@ import {
 
 let cachedClient: SupabaseClient | null = null;
 let cachedSignature = '';
+const salesPaymentValueCache = new WeakMap<
+  SupabaseClient,
+  Partial<Record<PaymentMethod, string>>
+>();
+
+function getSalesPaymentCache(client: SupabaseClient): Partial<Record<PaymentMethod, string>> {
+  let entry = salesPaymentValueCache.get(client);
+  if (!entry) {
+    entry = {};
+    salesPaymentValueCache.set(client, entry);
+  }
+  return entry;
+}
+
+function recordObservedSalesPaymentValue(client: SupabaseClient, raw: unknown): void {
+  if (typeof raw !== 'string') return;
+  const cleaned = raw.trim();
+  if (!cleaned) return;
+  const normalized = normalizePaymentMethod(cleaned);
+  const cache = getSalesPaymentCache(client);
+  if (!cache[normalized]) {
+    cache[normalized] = cleaned;
+  }
+}
+
+function getPreferredSalesPaymentValue(client: SupabaseClient, method: PaymentMethod): string {
+  return getSalesPaymentCache(client)[method] ?? method;
+}
+
+async function detectSalesPaymentValuesFromDb(client: SupabaseClient): Promise<string[]> {
+  const {data, error} = await client.from('sales').select('payment_method').limit(100);
+  if (error || !Array.isArray(data)) return [];
+  const observed: string[] = [];
+  const seen = new Set<string>();
+  for (const row of data) {
+    const raw = (row as {payment_method?: unknown}).payment_method;
+    if (typeof raw !== 'string') continue;
+    const cleaned = raw.trim();
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    observed.push(cleaned);
+    recordObservedSalesPaymentValue(client, cleaned);
+  }
+  return observed;
+}
 
 export class SupabaseOperationError extends Error {
   code?: string;
@@ -407,6 +454,7 @@ export async function fetchSales(
       payment_method: normalizeSaleItemPaymentMethod(item.payment_method),
     }));
 
+    recordObservedSalesPaymentValue(client, row.payment_method);
     const payment = normalizePaymentMethod(row.payment_method);
     const totalAmount = Number(row.total_amount ?? 0);
     const totalCost = Number(row.total_cost ?? 0);
@@ -439,40 +487,69 @@ export async function createSale(
   );
   const netMargin = roundCurrency(totalAmount - totalCost);
 
-  const saleInsert: Record<string, unknown> = {
-    total_amount: totalAmount,
-    total_cost: totalCost,
-    payment_method: payload.payment_method,
-    channel_id: payload.channel_id || null,
-    event_name: payload.event_name?.trim() || null,
-    sumup_transaction_id: payload.sumup_transaction_id?.trim() || null,
-  };
-  if (payload.id) {
-    saleInsert.id = payload.id;
-  }
-  if (payload.created_at) {
-    saleInsert.created_at = payload.created_at;
-  }
+  const attemptSaleInsert = async (paymentValue: string) => {
+    const saleInsert: Record<string, unknown> = {
+      total_amount: totalAmount,
+      total_cost: totalCost,
+      payment_method: paymentValue,
+      channel_id: payload.channel_id || null,
+      event_name: payload.event_name?.trim() || null,
+      sumup_transaction_id: payload.sumup_transaction_id?.trim() || null,
+    };
+    if (payload.id) {
+      saleInsert.id = payload.id;
+    }
+    if (payload.created_at) {
+      saleInsert.created_at = payload.created_at;
+    }
 
-  let {data: saleRow, error: saleError} = await client
-    .from('sales')
-    .insert(saleInsert)
-    .select(
-      'id, total_amount, total_cost, net_margin, payment_method, channel_id, event_name, sumup_transaction_id, created_at'
-    )
-    .single();
-
-  if (saleError && saleError.message.toLowerCase().includes('channel_id')) {
-    delete saleInsert.channel_id;
-    const retry = await client
+    let {data, error} = await client
       .from('sales')
       .insert(saleInsert)
       .select(
-        'id, total_amount, total_cost, net_margin, payment_method, event_name, sumup_transaction_id, created_at'
+        'id, total_amount, total_cost, net_margin, payment_method, channel_id, event_name, sumup_transaction_id, created_at'
       )
       .single();
-    saleRow = retry.data ? {...retry.data, channel_id: null} : null;
-    saleError = retry.error;
+
+    if (error && error.message.toLowerCase().includes('channel_id')) {
+      delete saleInsert.channel_id;
+      const retry = await client
+        .from('sales')
+        .insert(saleInsert)
+        .select(
+          'id, total_amount, total_cost, net_margin, payment_method, event_name, sumup_transaction_id, created_at'
+        )
+        .single();
+      data = retry.data ? {...retry.data, channel_id: null} : null;
+      error = retry.error;
+    }
+
+    return {data, error};
+  };
+
+  const preferredPaymentValue = getPreferredSalesPaymentValue(client, payload.payment_method);
+  const triedPaymentValues = new Set<string>([preferredPaymentValue]);
+  let {data: saleRow, error: saleError} = await attemptSaleInsert(preferredPaymentValue);
+
+  if (saleError && isPaymentMethodCheckError(saleError)) {
+    const observed = await detectSalesPaymentValuesFromDb(client);
+    const candidates = getPaymentMethodCandidates(payload.payment_method, observed);
+    for (const candidate of candidates) {
+      if (triedPaymentValues.has(candidate)) continue;
+      triedPaymentValues.add(candidate);
+      const retry = await attemptSaleInsert(candidate);
+      saleRow = retry.data;
+      saleError = retry.error;
+      if (!saleError || saleError.code === '23505') {
+        getSalesPaymentCache(client)[payload.payment_method] = candidate;
+        break;
+      }
+      if (!isPaymentMethodCheckError(saleError)) {
+        break;
+      }
+    }
+  } else if (!saleError || saleError.code === '23505') {
+    getSalesPaymentCache(client)[payload.payment_method] = preferredPaymentValue;
   }
 
   // Idempotent replay: if the client UUID OR sumup_transaction_id already exists in Supabase (23505), return existing sale
@@ -528,8 +605,11 @@ export async function createSale(
   }
 
   if (saleError || !saleRow) {
+    const checkHint = isPaymentMethodCheckError(saleError)
+      ? ` (valeurs testées : ${Array.from(triedPaymentValues).join(', ')} — vérifiez la contrainte sales_payment_method_check dans Supabase)`
+      : '';
     throw new SupabaseOperationError(
-      `Enregistrement de la vente impossible : ${saleError?.message ?? 'Réponse vide'}`,
+      `Enregistrement de la vente impossible : ${saleError?.message ?? 'Réponse vide'}${checkHint}`,
       {
         code: saleError?.code,
         details: saleError?.details,
@@ -624,10 +704,36 @@ export async function updateSalePaymentMethod(
   id: string,
   paymentMethod: PaymentMethod
 ): Promise<void> {
-  const {error} = await client
+  const preferredPaymentValue = getPreferredSalesPaymentValue(client, paymentMethod);
+  const triedPaymentValues = new Set<string>([preferredPaymentValue]);
+  let {error} = await client
     .from('sales')
-    .update({payment_method: paymentMethod})
+    .update({payment_method: preferredPaymentValue})
     .eq('id', id);
+
+  if (error && isPaymentMethodCheckError(error)) {
+    const observed = await detectSalesPaymentValuesFromDb(client);
+    const candidates = getPaymentMethodCandidates(paymentMethod, observed);
+    for (const candidate of candidates) {
+      if (triedPaymentValues.has(candidate)) continue;
+      triedPaymentValues.add(candidate);
+      const retry = await client
+        .from('sales')
+        .update({payment_method: candidate})
+        .eq('id', id);
+      error = retry.error;
+      if (!error) {
+        getSalesPaymentCache(client)[paymentMethod] = candidate;
+        break;
+      }
+      if (!isPaymentMethodCheckError(error)) {
+        break;
+      }
+    }
+  } else if (!error) {
+    getSalesPaymentCache(client)[paymentMethod] = preferredPaymentValue;
+  }
+
   if (error) {
     throw new Error(`Mise à jour du mode de paiement impossible : ${error.message}`);
   }

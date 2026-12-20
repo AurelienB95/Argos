@@ -1,4 +1,4 @@
-export type TabId = 'dashboard' | 'sales' | 'control' | 'products' | 'settings';
+export type TabId = 'dashboard' | 'sales' | 'control' | 'products' | 'channels' | 'settings';
 
 export type PaymentMethod = 'CB' | 'Espèces';
 
