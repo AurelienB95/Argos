@@ -68,6 +68,8 @@ export function getChannelTypeLabel(type: ChannelType): string {
       return 'Dépôt-vente';
     case 'direct':
       return 'Direct';
+    case 'online':
+      return 'En ligne';
   }
 }
 

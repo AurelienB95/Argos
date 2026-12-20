@@ -7,7 +7,7 @@ import {
   RefreshCw,
   TrendingUp,
 } from 'lucide-react';
-import type {Channel, PeriodFilter, Sale, TabId, ThemeMode} from '../../types';
+import type {Channel, PeriodFilter, Sale, SyncLog, TabId, ThemeMode} from '../../types';
 import type {DataSourceMode} from '../../hooks/useArgosData';
 import {
   computeChannelComparison,
@@ -31,6 +31,7 @@ interface DashboardViewProps {
   onRefresh: () => void;
   onNavigate: (tab: TabId) => void;
   onOpenTimeline?: () => void;
+  lastSyncLog?: SyncLog | null;
 }
 
 const PERIOD_OPTIONS: Array<{id: PeriodFilter; label: string}> = [
@@ -57,6 +58,7 @@ export function DashboardView({
   onRefresh,
   onNavigate,
   onOpenTimeline,
+  lastSyncLog,
 }: DashboardViewProps) {
   const [period, setPeriod] = useState<PeriodFilter>('month');
   const [channelFilter, setChannelFilter] = useState<string>('all');
@@ -104,7 +106,10 @@ export function DashboardView({
             <span>{PERIOD_DESCRIPTIONS[period]}</span>
             <span aria-hidden="true">·</span>
             {mode === 'supabase' ? (
-              <span>Connecté à Supabase</span>
+              <span>
+                Connecté à Supabase · Synchro SumUp 22h
+                {lastSyncLog ?  (${lastSyncLog.matched_count} rapprochés) : ''}
+              </span>
             ) : (
               <>
                 <span>Mode local (démo)</span>
