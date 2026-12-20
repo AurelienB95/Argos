@@ -13,12 +13,15 @@ import {
 import type {
   Channel,
   PaymentMethod,
+  PeriodFilter,
   Sale,
   SumUpDateRange,
   SumUpSyncStatus,
 } from '../../types';
 import {
   computeReconciliation,
+  detectDuplicateSales,
+  filterSalesByPeriod,
   formatCurrency,
   formatDateTime,
   formatSaleItemPaymentMethod,
@@ -41,6 +44,20 @@ interface ControlViewProps {
 
 type PaymentFilter = 'all' | PaymentMethod;
 
+const PERIOD_OPTIONS: Array<{id: PeriodFilter; label: string}> = [
+  {id: 'today', label: "Aujourd'hui"},
+  {id: '7d', label: '7 jours'},
+  {id: 'month', label: 'Ce mois'},
+  {id: 'all', label: 'Tout'},
+];
+
+const PERIOD_LABELS: Record<PeriodFilter, string> = {
+  today: "Aujourd'hui",
+  '7d': '7 jours',
+  month: 'Ce mois',
+  all: "Tout l'historique",
+};
+
 export function ControlView({
   channels,
   sales,
@@ -51,6 +68,7 @@ export function ControlView({
   onOpenSumUpReview,
   onDeleteSale,
 }: ControlViewProps) {
+  const [period, setPeriod] = useState<PeriodFilter>('month');
   const [channelFilter, setChannelFilter] = useState<string>('all');
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -63,8 +81,9 @@ export function ControlView({
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const filteredSales = useMemo(() => {
+    const byPeriod = filterSalesByPeriod(sales, period);
     const query = searchQuery.trim().toLowerCase();
-    return sales.filter((sale) => {
+    return byPeriod.filter((sale) => {
       if (paymentFilter !== 'all' && sale.payment_method !== paymentFilter) return false;
       if (channelFilter !== 'all') {
         const resolved = resolveSaleChannel(sale, channels);
@@ -86,9 +105,10 @@ export function ControlView({
       }
       return true;
     });
-  }, [sales, channels, channelFilter, paymentFilter, searchQuery]);
+  }, [sales, channels, period, channelFilter, paymentFilter, searchQuery]);
 
   const reconciliation = useMemo(() => computeReconciliation(filteredSales), [filteredSales]);
+  const duplicateReport = useMemo(() => detectDuplicateSales(filteredSales), [filteredSales]);
 
   async function handleConfirmDelete() {
     if (!saleToDelete) return;
@@ -266,12 +286,27 @@ export function ControlView({
         </div>
       )}
 
+      {duplicateReport.duplicateCount > 0 && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-2xl border border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 px-4 py-3 text-sm text-amber-950 dark:text-amber-200"
+        >
+          <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
+          <span>
+            {duplicateReport.duplicateCount} doublon{duplicateReport.duplicateCount > 1 ? 's' : ''}{' '}
+            détecté{duplicateReport.duplicateCount > 1 ? 's' : ''} dans les ventes affichées (+
+            {formatCurrency(duplicateReport.duplicateAmount)}). Vérifiez les lignes signalées
+            ci-dessous pour corriger le total.
+          </span>
+        </div>
+      )}
+
       {/* Réconciliation CB / Espèces */}
       <section aria-label="Réconciliation des encaissements" className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b] p-5">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-medium text-stone-500 dark:text-stone-400">
-              Total journal filtré
+              Total journal · {PERIOD_LABELS[period]}
             </p>
             <span className="text-xs font-mono tabular-nums text-stone-500 dark:text-stone-400">
               {reconciliation.saleCount} vente{reconciliation.saleCount > 1 ? 's' : ''}
@@ -326,8 +361,36 @@ export function ControlView({
       </section>
 
       {/* Filters Toolbar */}
-      <div className="flex flex-col sm:flex-row gap-3">
-        <div className="relative flex-1">
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div
+            role="group"
+            aria-label="Filtrer le journal par période"
+            className="inline-flex p-1 rounded-xl bg-stone-200/70 dark:bg-white/[0.06] shrink-0"
+          >
+            {PERIOD_OPTIONS.map((option) => {
+              const active = period === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  onClick={() => setPeriod(option.id)}
+                  aria-pressed={active}
+                  className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'bg-white text-stone-900 shadow-xs dark:bg-[#1e2128] dark:text-stone-50'
+                      : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-3">
+          <div className="relative flex-1">
           <Search
             className="h-4 w-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none"
             aria-hidden="true"
@@ -387,6 +450,7 @@ export function ControlView({
             );
           })}
         </div>
+        </div>
       </div>
 
       {/* Detailed Journal (sales + sale_items) */}
@@ -415,8 +479,14 @@ export function ControlView({
                 channel && channel.type === 'consignment' && channel.commission_rate > 0
                   ? roundCurrency(sale.total_amount * (channel.commission_rate / 100))
                   : 0;
+              const isDuplicate = duplicateReport.duplicateSaleIds.has(sale.id);
               return (
-                <li key={sale.id} className="p-5 space-y-3">
+                <li
+                  key={sale.id}
+                  className={`p-5 space-y-3 ${
+                    isDuplicate ? 'bg-amber-50/40 dark:bg-amber-500/[0.05]' : ''
+                  }`}
+                >
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-semibold text-stone-900 dark:text-stone-100">
@@ -437,6 +507,11 @@ export function ControlView({
                         <span className="text-xs font-medium text-amber-700 dark:text-amber-400">
                           {sale.payment_method}
                         </span>
+                        {isDuplicate && (
+                          <span className="inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold bg-amber-500/20 text-amber-900 dark:text-amber-300">
+                            Doublon potentiel
+                          </span>
+                        )}
                       </div>
 
                       <p className="mt-0.5 text-xs text-stone-500 dark:text-stone-400 font-mono tabular-nums">

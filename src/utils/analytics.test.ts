@@ -6,8 +6,11 @@ import {
   computeChannelLiveStats,
   computeDashboardStats,
   computeHourlySalesSeries,
+  computeMultiChannelLiveStats,
   computeReconciliation,
+  detectDuplicateSales,
   filterNewSumUpTransactions,
+  filterSalesByChannels,
   filterSalesByPeriod,
   findChannelForDate,
   formatSaleItemPaymentMethod,
@@ -838,3 +841,94 @@ test('normalizePaymentMethod recognizes card/cb aliases and getPaymentMethodCand
     false
   );
 });
+
+test('filterSalesByChannels and computeMultiChannelLiveStats support all, single, multi, and unassigned channels', () => {
+  const channels: Channel[] = [
+    {
+      id: 'c1',
+      name: 'Marché A',
+      type: 'market',
+      stand_fee: 30,
+      commission_rate: 0,
+      start_date: '2026-12-01',
+      end_date: '2026-12-01',
+      is_active: true,
+      created_at: '2026-12-01T08:00:00Z',
+    },
+    {
+      id: 'c2',
+      name: 'Marché B',
+      type: 'market',
+      stand_fee: 20,
+      commission_rate: 0,
+      start_date: '2026-12-02',
+      end_date: '2026-12-02',
+      is_active: true,
+      created_at: '2026-12-02T08:00:00Z',
+    },
+  ];
+  const sales: Sale[] = [
+    makeSale({id: 's1', total_amount: 40, payment_method: 'CB', channel_id: 'c1', items: []}),
+    makeSale({id: 's2', total_amount: 25, payment_method: 'Espèces', channel_id: 'c2', items: []}),
+    makeSale({id: 's3', total_amount: 15, payment_method: 'CB', channel_id: null, event_name: 'Import SumUp', items: []}),
+  ];
+
+  assert.equal(filterSalesByChannels(sales, [], channels).length, 3);
+  assert.equal(computeMultiChannelLiveStats(sales, [], channels).revenue, 80);
+
+  assert.equal(computeMultiChannelLiveStats(sales, ['c1'], channels).revenue, 40);
+  assert.equal(computeMultiChannelLiveStats(sales, ['c1', 'c2'], channels).revenue, 65);
+  assert.equal(computeMultiChannelLiveStats(sales, ['c1', 'c2'], channels).cardTotal, 40);
+  assert.equal(computeMultiChannelLiveStats(sales, ['c1', 'c2'], channels).cashTotal, 25);
+  assert.equal(computeMultiChannelLiveStats(sales, ['unassigned'], channels).revenue, 15);
+  assert.equal(computeMultiChannelLiveStats(sales, ['c1', 'unassigned'], channels).revenue, 55);
+});
+
+test('detectDuplicateSales flags duplicate SumUp IDs and exact same-second manual sales without flagging distinct rush sales', () => {
+  const sales: Sale[] = [
+    makeSale({id: 'd1', total_amount: 20, payment_method: 'CB', sumup_transaction_id: 'TX-DUP', created_at: '2026-12-20T10:00:00.000Z'}),
+    makeSale({id: 'd2', total_amount: 20, payment_method: 'CB', sumup_transaction_id: 'TX-DUP', created_at: '2026-12-20T10:00:05.000Z'}),
+    makeSale({id: 'd3', total_amount: 19, payment_method: 'Espèces', sumup_transaction_id: null, event_name: 'Marché', created_at: '2026-12-20T10:05:12.100Z'}),
+    makeSale({id: 'd4', total_amount: 19, payment_method: 'Espèces', sumup_transaction_id: null, event_name: 'Marché', created_at: '2026-12-20T10:05:12.400Z'}),
+    makeSale({id: 'd5', total_amount: 19, payment_method: 'Espèces', sumup_transaction_id: null, event_name: 'Marché', created_at: '2026-12-20T10:05:40.000Z'}),
+  ];
+
+  const report = detectDuplicateSales(sales);
+  assert.equal(report.duplicateCount, 2);
+  assert.equal(report.duplicateSumUpCount, 1);
+  assert.equal(report.duplicateExactCount, 1);
+  assert.equal(report.duplicateAmount, 39);
+  assert.equal(report.duplicateSaleIds.has('d2'), true);
+  assert.equal(report.duplicateSaleIds.has('d4'), true);
+  assert.equal(report.duplicateSaleIds.has('d5'), false);
+});
+
+test('mergeSalesWithQueue deduplicates queued sales matching an existing sumup_transaction_id', () => {
+  const existing: Sale[] = [
+    makeSale({id: 'db-1', total_amount: 30, payment_method: 'CB', sumup_transaction_id: 'TX-SAME'}),
+  ];
+  const queue: QueuedSale[] = [
+    {
+      id: 'local-new-uuid',
+      payload: {payment_method: 'CB', sumup_transaction_id: 'TX-SAME', items: []},
+      sale: makeSale({id: 'local-new-uuid', total_amount: 30, payment_method: 'CB', sumup_transaction_id: 'TX-SAME'}),
+      attempts: 1,
+      lastError: null,
+      queuedAt: '2026-12-20T10:00:00.000Z',
+    },
+    {
+      id: 'local-unique-uuid',
+      payload: {payment_method: 'CB', sumup_transaction_id: 'TX-NEW', items: []},
+      sale: makeSale({id: 'local-unique-uuid', total_amount: 15, payment_method: 'CB', sumup_transaction_id: 'TX-NEW'}),
+      attempts: 0,
+      lastError: null,
+      queuedAt: '2026-12-20T10:01:00.000Z',
+    },
+  ];
+
+  const merged = mergeSalesWithQueue(existing, queue);
+  assert.equal(merged.length, 2);
+  assert.equal(merged.some((s) => s.id === 'local-new-uuid'), false);
+  assert.equal(merged.some((s) => s.id === 'local-unique-uuid'), true);
+});
+

@@ -25,7 +25,8 @@ import type {
 import {loadSalesViewMode, saveSalesViewMode} from '../../services/storage';
 import {
   calculateCartTotals,
-  computeChannelLiveStats,
+  computeMultiChannelLiveStats,
+  filterSalesByChannels,
   formatCurrency,
   formatDateTime,
   formatPercent,
@@ -76,6 +77,7 @@ export function SalesView({
   const [eventName, setEventName] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const [selectedFilterChannelIds, setSelectedFilterChannelIds] = useState<string[]>([]);
   const [historyFilter, setHistoryFilter] = useState<PaymentFilter>('all');
   const [saleToDelete, setSaleToDelete] = useState<Sale | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -83,10 +85,44 @@ export function SalesView({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  const channelLiveStats = useMemo(
-    () => computeChannelLiveStats(sales, activeChannel, channels),
-    [sales, activeChannel, channels]
+  const effectiveFilterChannelIds = useMemo(
+    () =>
+      selectedFilterChannelIds.filter(
+        (id) => id === 'unassigned' || channels.some((c) => c.id === id)
+      ),
+    [selectedFilterChannelIds, channels]
   );
+
+  const hasUnassignedSales = useMemo(
+    () => sales.some((sale) => resolveSaleChannel(sale, channels) === null),
+    [sales, channels]
+  );
+
+  const channelFilteredSales = useMemo(
+    () => filterSalesByChannels(sales, effectiveFilterChannelIds, channels),
+    [sales, effectiveFilterChannelIds, channels]
+  );
+
+  const channelLiveStats = useMemo(
+    () => computeMultiChannelLiveStats(sales, effectiveFilterChannelIds, channels),
+    [sales, effectiveFilterChannelIds, channels]
+  );
+
+  function handleToggleFilterChannel(channelId: string) {
+    setSelectedFilterChannelIds((prev) => {
+      const valid = prev.filter(
+        (id) => id === 'unassigned' || channels.some((c) => c.id === id)
+      );
+      if (valid.includes(channelId)) {
+        return valid.filter((id) => id !== channelId);
+      }
+      return [...valid, channelId];
+    });
+  }
+
+  function handleSelectAllFilterChannels() {
+    setSelectedFilterChannelIds([]);
+  }
 
   function setViewMode(nextMode: SalesViewMode) {
     setViewModeState(nextMode);
@@ -114,9 +150,9 @@ export function SalesView({
   }, [channels, sales]);
 
   const filteredHistory = useMemo(() => {
-    if (historyFilter === 'all') return sales.slice(0, 12);
-    return sales.filter((sale) => sale.payment_method === historyFilter).slice(0, 12);
-  }, [sales, historyFilter]);
+    if (historyFilter === 'all') return channelFilteredSales.slice(0, 12);
+    return channelFilteredSales.filter((sale) => sale.payment_method === historyFilter).slice(0, 12);
+  }, [channelFilteredSales, historyFilter]);
 
   function updateQty(productId: string, delta: number) {
     setCart((prev) => {
@@ -243,26 +279,36 @@ export function SalesView({
         </button>
       </div>
 
-      {/* Active Channel Selector */}
+      {/* Active Channel Selector & Multi-Channel Display Filter */}
       <ChannelSelector
         channels={channels}
         activeChannelId={activeChannelId}
         onSelectChannel={onSelectChannel}
         onOpenCreateModal={() => setIsChannelModalOpen(true)}
+        filterChannelIds={effectiveFilterChannelIds}
+        hasUnassignedSales={hasUnassignedSales}
+        onToggleFilterChannel={handleToggleFilterChannel}
+        onSelectAllFilterChannels={handleSelectAllFilterChannels}
       />
 
-      {/* Real-time Active Channel Summary Strip */}
+      {/* Real-time Summary Strip */}
       <section
         aria-label={
-          activeChannel
-            ? `Totaux en direct pour ${activeChannel.name}`
-            : 'Totaux en direct'
+          effectiveFilterChannelIds.length === 0
+            ? 'Totaux en direct — tous les canaux'
+            : effectiveFilterChannelIds.length === 1
+              ? 'Totaux en direct du canal sélectionné'
+              : `Totaux en direct — ${effectiveFilterChannelIds.length} canaux`
         }
         className="rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b] grid grid-cols-2 sm:grid-cols-4 sm:divide-x divide-stone-200/80 dark:divide-white/[0.07]"
       >
         <div className="px-4 py-3.5 border-b border-r sm:border-b-0 sm:border-r-0 border-stone-200/80 dark:border-white/[0.07]">
           <p className="text-[11px] font-medium text-stone-500 dark:text-stone-400">
-            CA {activeChannel ? 'canal' : 'total'}
+            {effectiveFilterChannelIds.length === 0
+              ? 'CA total'
+              : effectiveFilterChannelIds.length === 1
+                ? 'CA canal'
+                : `CA (${effectiveFilterChannelIds.length} canaux)`}
           </p>
           <p className="mt-1 font-mono tabular-nums text-lg font-semibold text-amber-700 dark:text-amber-400">
             {formatCurrency(channelLiveStats.revenue)}

@@ -807,30 +807,39 @@ export function generateUUID(): string {
   });
 }
 
-export function computeChannelLiveStats(
+export function filterSalesByChannels(
   sales: Sale[],
-  activeChannel: Channel | null,
+  selectedChannelIds: string[],
+  channels: Channel[]
+): Sale[] {
+  if (selectedChannelIds.length === 0) return sales;
+  const selectedSet = new Set(selectedChannelIds);
+  const includeUnassigned = selectedSet.has('unassigned');
+
+  return sales.filter((sale) => {
+    const resolved = resolveSaleChannel(sale, channels);
+    if (!resolved) {
+      if (sale.channel_id && selectedSet.has(sale.channel_id)) return true;
+      return includeUnassigned;
+    }
+    return selectedSet.has(resolved.id);
+  });
+}
+
+export function computeMultiChannelLiveStats(
+  sales: Sale[],
+  selectedChannelIds: string[],
   allChannels: Channel[] = []
 ): ChannelLiveStats {
+  const filtered = filterSalesByChannels(sales, selectedChannelIds, allChannels);
   let revenue = 0;
   let cardTotal = 0;
   let cashTotal = 0;
   let itemCount = 0;
-  let saleCount = 0;
 
-  for (const sale of sales) {
-    if (activeChannel) {
-      const resolved = resolveSaleChannel(sale, allChannels);
-      const matchesById = sale.channel_id === activeChannel.id || resolved?.id === activeChannel.id;
-      const matchesByName =
-        !sale.channel_id &&
-        sale.event_name?.trim().toLowerCase() === activeChannel.name.trim().toLowerCase();
-      if (!matchesById && !matchesByName) continue;
-    }
-
+  for (const sale of filtered) {
     const amount = Number.isFinite(sale.total_amount) ? sale.total_amount : 0;
     revenue += amount;
-    saleCount += 1;
 
     if (sale.payment_method === 'CB') {
       cardTotal += amount;
@@ -848,7 +857,73 @@ export function computeChannelLiveStats(
     cardTotal: roundCurrency(cardTotal),
     cashTotal: roundCurrency(cashTotal),
     itemCount,
-    saleCount,
+    saleCount: filtered.length,
+  };
+}
+
+export function computeChannelLiveStats(
+  sales: Sale[],
+  activeChannel: Channel | null,
+  allChannels: Channel[] = []
+): ChannelLiveStats {
+  if (!activeChannel) {
+    return computeMultiChannelLiveStats(sales, [], allChannels);
+  }
+  return computeMultiChannelLiveStats(sales, [activeChannel.id], allChannels);
+}
+
+export interface DuplicateSalesReport {
+  duplicateSaleIds: Set<string>;
+  duplicateCount: number;
+  duplicateSumUpCount: number;
+  duplicateExactCount: number;
+  duplicateAmount: number;
+}
+
+export function detectDuplicateSales(sales: Sale[]): DuplicateSalesReport {
+  const seenSumUpIds = new Set<string>();
+  const seenExactKeys = new Set<string>();
+  const duplicateSaleIds = new Set<string>();
+  let duplicateSumUpCount = 0;
+  let duplicateExactCount = 0;
+  let duplicateAmount = 0;
+
+  for (const sale of sales) {
+    const amount = Number.isFinite(sale.total_amount) ? roundCurrency(sale.total_amount) : 0;
+    const sumUpId = sale.sumup_transaction_id?.trim() ?? '';
+
+    if (sumUpId) {
+      if (seenSumUpIds.has(sumUpId)) {
+        duplicateSaleIds.add(sale.id);
+        duplicateSumUpCount += 1;
+        duplicateAmount += amount;
+        continue;
+      }
+      seenSumUpIds.add(sumUpId);
+    }
+
+    const parsedMs = Date.parse(sale.created_at);
+    const secondBucket = Number.isFinite(parsedMs) ? Math.floor(parsedMs / 1000) : sale.created_at;
+    const eventKey = (sale.event_name ?? '').trim().toLowerCase();
+    const exactKey = `${secondBucket}|${amount}|${sale.payment_method}|${eventKey}`;
+
+    if (!sumUpId) {
+      if (seenExactKeys.has(exactKey)) {
+        duplicateSaleIds.add(sale.id);
+        duplicateExactCount += 1;
+        duplicateAmount += amount;
+        continue;
+      }
+      seenExactKeys.add(exactKey);
+    }
+  }
+
+  return {
+    duplicateSaleIds,
+    duplicateCount: duplicateSumUpCount + duplicateExactCount,
+    duplicateSumUpCount,
+    duplicateExactCount,
+    duplicateAmount: roundCurrency(duplicateAmount),
   };
 }
 
@@ -896,10 +971,19 @@ export function computeHourlySalesSeries(sales: Sale[]): HourlySalesPoint[] {
 
 export function mergeSalesWithQueue(sales: Sale[], queue: QueuedSale[]): Sale[] {
   const existingIds = new Set(sales.map((s) => s.id));
+  const existingSumUpIds = new Set(
+    sales
+      .map((s) => s.sumup_transaction_id?.trim())
+      .filter((id): id is string => Boolean(id))
+  );
   const pendingSales: Sale[] = [];
 
   for (const item of queue) {
     if (existingIds.has(item.id)) continue;
+    const queuedSumUpId = item.sale.sumup_transaction_id?.trim();
+    if (queuedSumUpId && existingSumUpIds.has(queuedSumUpId)) continue;
+    existingIds.add(item.id);
+    if (queuedSumUpId) existingSumUpIds.add(queuedSumUpId);
     pendingSales.push({...item.sale, pendingSync: true});
   }
 

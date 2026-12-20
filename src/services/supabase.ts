@@ -392,6 +392,7 @@ export async function fetchSales(
 
   let includeChannelId = true;
   const rows: Array<Record<string, unknown>> = [];
+  const seenIds = new Set<string>();
 
   for (let offset = 0; offset < maxRows; offset += pageSize) {
     const upper = Math.min(offset + pageSize - 1, maxRows - 1);
@@ -403,11 +404,13 @@ export async function fetchSales(
             .from('sales')
             .select(fullSelect)
             .order('created_at', {ascending: false})
+            .order('id', {ascending: false})
             .range(offset, upper)
         : client
             .from('sales')
             .select(fallbackSelect)
             .order('created_at', {ascending: false})
+            .order('id', {ascending: false})
             .range(offset, upper);
 
       if (options.sinceIso) query = query.gte('created_at', options.sinceIso);
@@ -433,7 +436,12 @@ export async function fetchSales(
       throw new Error(`Lecture des ventes impossible : ${error.message}`);
     }
 
-    rows.push(...batchRows);
+    for (const row of batchRows) {
+      const id = String(row.id ?? '');
+      if (id && seenIds.has(id)) continue;
+      if (id) seenIds.add(id);
+      rows.push(row);
+    }
     if (batchRows.length < pageSize) {
       break;
     }
