@@ -596,6 +596,15 @@ export function ChannelsView({
         />
       )}
 
+      {selectedProductsChannel && settings && (
+        <ChannelProductsPanel
+          channel={selectedProductsChannel}
+          products={products}
+          settings={settings}
+          mode={mode}
+        />
+      )}
+
       <ChannelModal
         open={isModalOpen}
         onClose={() => {
