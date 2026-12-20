@@ -10,9 +10,13 @@ import type {
   ProductInput,
   Sale,
   SaleItem,
+  UpdateSalePayload,
 } from '../types';
 import {
+  computeSaleStockDeltas,
+  distributeDiscountAcrossPositiveItems,
   getPaymentMethodCandidates,
+  isDiscountSaleItem,
   isPaymentMethodCheckError,
   isValidSupabaseUrl,
   normalizePaymentMethod,
@@ -640,12 +644,37 @@ export async function createSale(
 
   let savedItems: SaleItem[] = [];
   if (itemsToInsert.length > 0) {
-    const {data: itemRows, error: itemError} = await client
+    let {data: itemRows, error: itemError} = await client
       .from('sale_items')
       .insert(itemsToInsert)
       .select(
         'id, sale_id, product_id, product_name, quantity, unit_price, unit_cost, payment_method'
       );
+
+    // Fallback if live DB has a check constraint forbidding negative unit_price on discount lines
+    if (
+      itemError &&
+      itemError.code === '23514' &&
+      payload.items.some((item) => isDiscountSaleItem(item))
+    ) {
+      const distributed = distributeDiscountAcrossPositiveItems(payload.items).map((item) => ({
+        sale_id: saleId,
+        product_id: item.product_id,
+        product_name: item.product_name,
+        quantity: item.quantity,
+        unit_price: roundCurrency(item.unit_price),
+        unit_cost: roundCurrency(item.unit_cost),
+        payment_method: itemPaymentMethod,
+      }));
+      const retry = await client
+        .from('sale_items')
+        .insert(distributed)
+        .select(
+          'id, sale_id, product_id, product_name, quantity, unit_price, unit_cost, payment_method'
+        );
+      itemRows = retry.data;
+      itemError = retry.error;
+    }
 
     if (itemError) {
       await client.from('sales').delete().eq('id', saleId);
@@ -771,6 +800,184 @@ export async function linkSaleSumUpTransaction(
   if (error) {
     throw new Error(`Association de l’ID SumUp impossible : ${error.message}`);
   }
+}
+
+export async function updateSale(
+  client: SupabaseClient,
+  id: string,
+  payload: UpdateSalePayload,
+  previousSale: Sale,
+  currentProducts: Product[]
+): Promise<Sale> {
+  const totalAmount = roundCurrency(
+    payload.items.reduce((acc, item) => acc + item.unit_price * item.quantity, 0)
+  );
+  const totalCost = roundCurrency(
+    payload.items.reduce((acc, item) => acc + item.unit_cost * item.quantity, 0)
+  );
+  const netMargin = roundCurrency(totalAmount - totalCost);
+
+  const attemptSaleUpdate = async (paymentValue: string) => {
+    const updateBody: Record<string, unknown> = {
+      total_amount: totalAmount,
+      total_cost: totalCost,
+      payment_method: paymentValue,
+      channel_id: payload.channel_id || null,
+      event_name: payload.event_name?.trim() || null,
+      created_at: payload.created_at,
+    };
+
+    let {data, error} = await client
+      .from('sales')
+      .update(updateBody)
+      .eq('id', id)
+      .select(
+        'id, total_amount, total_cost, net_margin, payment_method, channel_id, event_name, sumup_transaction_id, created_at'
+      )
+      .single();
+
+    if (error && error.message.toLowerCase().includes('channel_id')) {
+      delete updateBody.channel_id;
+      const retry = await client
+        .from('sales')
+        .update(updateBody)
+        .eq('id', id)
+        .select(
+          'id, total_amount, total_cost, net_margin, payment_method, event_name, sumup_transaction_id, created_at'
+        )
+        .single();
+      data = retry.data ? {...retry.data, channel_id: null} : null;
+      error = retry.error;
+    }
+
+    return {data, error};
+  };
+
+  const preferredPaymentValue = getPreferredSalesPaymentValue(client, payload.payment_method);
+  const triedPaymentValues = new Set<string>([preferredPaymentValue]);
+  let {data: saleRow, error: saleError} = await attemptSaleUpdate(preferredPaymentValue);
+
+  if (saleError && isPaymentMethodCheckError(saleError)) {
+    const observed = await detectSalesPaymentValuesFromDb(client);
+    const candidates = getPaymentMethodCandidates(payload.payment_method, observed);
+    for (const candidate of candidates) {
+      if (triedPaymentValues.has(candidate)) continue;
+      triedPaymentValues.add(candidate);
+      const retry = await attemptSaleUpdate(candidate);
+      saleRow = retry.data;
+      saleError = retry.error;
+      if (!saleError) {
+        getSalesPaymentCache(client)[payload.payment_method] = candidate;
+        break;
+      }
+      if (!isPaymentMethodCheckError(saleError)) {
+        break;
+      }
+    }
+  } else if (!saleError) {
+    getSalesPaymentCache(client)[payload.payment_method] = preferredPaymentValue;
+  }
+
+  if (saleError || !saleRow) {
+    throw new SupabaseOperationError(
+      `Mise à jour de la vente impossible : ${saleError?.message ?? 'Réponse vide'}`,
+      {
+        code: saleError?.code,
+        details: saleError?.details,
+        hint: saleError?.hint,
+      }
+    );
+  }
+
+  // Replace sale_items cleanly
+  const {error: deleteItemsError} = await client.from('sale_items').delete().eq('sale_id', id);
+  if (deleteItemsError) {
+    throw new Error(`Remplacement des lignes impossible : ${deleteItemsError.message}`);
+  }
+
+  const itemPaymentMethod = toSaleItemPaymentMethod(normalizePaymentMethod(saleRow.payment_method));
+  const itemsToInsert = payload.items.map((item) => ({
+    sale_id: id,
+    product_id: item.product_id,
+    product_name: item.product_name,
+    quantity: item.quantity,
+    unit_price: roundCurrency(item.unit_price),
+    unit_cost: roundCurrency(item.unit_cost),
+    payment_method: itemPaymentMethod,
+  }));
+
+  let savedItems: SaleItem[] = [];
+  if (itemsToInsert.length > 0) {
+    let {data: itemRows, error: insertItemsError} = await client
+      .from('sale_items')
+      .insert(itemsToInsert)
+      .select(
+        'id, sale_id, product_id, product_name, quantity, unit_price, unit_cost, payment_method'
+      );
+
+    if (
+      insertItemsError &&
+      insertItemsError.code === '23514' &&
+      payload.items.some((item) => isDiscountSaleItem(item))
+    ) {
+      const distributed = distributeDiscountAcrossPositiveItems(payload.items).map((item) => ({
+        sale_id: id,
+        product_id: item.product_id,
+        product_name: item.product_name,
+        quantity: item.quantity,
+        unit_price: roundCurrency(item.unit_price),
+        unit_cost: roundCurrency(item.unit_cost),
+        payment_method: itemPaymentMethod,
+      }));
+      const retry = await client
+        .from('sale_items')
+        .insert(distributed)
+        .select(
+          'id, sale_id, product_id, product_name, quantity, unit_price, unit_cost, payment_method'
+        );
+      itemRows = retry.data;
+      insertItemsError = retry.error;
+    }
+
+    if (insertItemsError) {
+      throw new Error(`Enregistrement des nouvelles lignes impossible : ${insertItemsError.message}`);
+    }
+
+    savedItems = (itemRows ?? []).map((item) => ({
+      id: String(item.id),
+      sale_id: String(item.sale_id),
+      product_id: item.product_id ? String(item.product_id) : null,
+      product_name: String(item.product_name ?? 'Article'),
+      quantity: Number(item.quantity ?? 1),
+      unit_price: Number(item.unit_price ?? 0),
+      unit_cost: Number(item.unit_cost ?? 0),
+      payment_method: normalizeSaleItemPaymentMethod(item.payment_method) ?? itemPaymentMethod,
+    }));
+  }
+
+  // Best-effort stock delta update for linked products
+  const deltas = computeSaleStockDeltas(previousSale.items, payload.items);
+  for (const [productId, consumedDelta] of Array.from(deltas.entries())) {
+    const matching = currentProducts.find((p) => p.id === productId);
+    if (!matching) continue;
+    const nextStock = Math.max(0, matching.stock - consumedDelta);
+    await client.from('products').update({stock: nextStock}).eq('id', productId);
+  }
+
+  return {
+    id,
+    total_amount: Number(saleRow.total_amount ?? totalAmount),
+    total_cost: Number(saleRow.total_cost ?? totalCost),
+    net_margin: Number(saleRow.net_margin ?? netMargin),
+    payment_method: normalizePaymentMethod(saleRow.payment_method),
+    channel_id: saleRow.channel_id ? String(saleRow.channel_id) : payload.channel_id ?? null,
+    event_name: saleRow.event_name ? String(saleRow.event_name) : null,
+    sumup_transaction_id: saleRow.sumup_transaction_id
+      ? String(saleRow.sumup_transaction_id)
+      : previousSale.sumup_transaction_id,
+    created_at: String(saleRow.created_at ?? payload.created_at),
+    items: savedItems,
+  };
 }
 
 export const SUPABASE_SCHEMA_SQL = `-- Schéma SQL Argos pour Supabase

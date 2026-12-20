@@ -10,6 +10,7 @@ import type {
   QueuedSale,
   Sale,
   SaleItem,
+  UpdateSalePayload,
 } from '../types';
 import {
   generateLocalId,
@@ -40,9 +41,11 @@ import {
   linkSaleSumUpTransaction as sbLinkSaleSumUpTransaction,
   updateChannel as sbUpdateChannel,
   updateProduct as sbUpdateProduct,
+  updateSale as sbUpdateSale,
   updateSalePaymentMethod as sbUpdateSalePaymentMethod,
 } from '../services/supabase';
 import {
+  computeSaleStockDeltas,
   generateUUID,
   isLikelyNetworkError,
   mergeSalesWithQueue,
@@ -680,6 +683,112 @@ export function useArgosData(settings: ArgosSettings) {
     [offlineQueue, settings, usingSupabase]
   );
 
+  const editSale = useCallback(
+    async (id: string, payload: UpdateSalePayload): Promise<Sale> => {
+      setError(null);
+      const queuedEntry = offlineQueue.find((item) => item.id === id);
+      const previousSale =
+        queuedEntry?.sale ?? sales.find((sale) => sale.id === id) ?? null;
+      if (!previousSale) {
+        throw new Error('Vente introuvable.');
+      }
+
+      const totalAmount = roundCurrency(
+        payload.items.reduce((acc, item) => acc + item.unit_price * item.quantity, 0)
+      );
+      const totalCost = roundCurrency(
+        payload.items.reduce((acc, item) => acc + item.unit_cost * item.quantity, 0)
+      );
+      const itemPaymentMethod = toSaleItemPaymentMethod(payload.payment_method);
+      const nextItems: SaleItem[] = payload.items.map((item) => ({
+        id: generateUUID(),
+        sale_id: id,
+        product_id: item.product_id,
+        product_name: item.product_name,
+        quantity: item.quantity,
+        unit_price: roundCurrency(item.unit_price),
+        unit_cost: roundCurrency(item.unit_cost),
+        payment_method: itemPaymentMethod,
+      }));
+
+      const nextSale: Sale = {
+        ...previousSale,
+        total_amount: totalAmount,
+        total_cost: totalCost,
+        net_margin: roundCurrency(totalAmount - totalCost),
+        payment_method: payload.payment_method,
+        channel_id: payload.channel_id ?? null,
+        event_name: payload.event_name?.trim() || null,
+        created_at: payload.created_at,
+        items: nextItems,
+      };
+
+      const applyStockDeltasLocally = (persist: boolean) => {
+        const deltas = computeSaleStockDeltas(previousSale.items, payload.items);
+        if (deltas.size === 0) return;
+        setProducts((prev) => {
+          const next = prev.map((product) => {
+            const consumedDelta = deltas.get(product.id);
+            if (!consumedDelta) return product;
+            return {...product, stock: Math.max(0, product.stock - consumedDelta)};
+          });
+          if (persist) saveLocalProducts(next);
+          return next;
+        });
+      };
+
+      if (queuedEntry) {
+        const pendingSale: Sale = {...nextSale, pendingSync: true};
+        setOfflineQueue((prev) => {
+          const next = prev.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  payload: {
+                    ...item.payload,
+                    payment_method: payload.payment_method,
+                    channel_id: payload.channel_id ?? null,
+                    event_name: payload.event_name?.trim() || null,
+                    created_at: payload.created_at,
+                    items: payload.items,
+                  },
+                  sale: pendingSale,
+                }
+              : item
+          );
+          saveOfflineQueue(next);
+          return next;
+        });
+        applyStockDeltasLocally(false);
+        return pendingSale;
+      }
+
+      if (!usingSupabase) {
+        setSales((prev) => {
+          const next = prev
+            .map((sale) => (sale.id === id ? nextSale : sale))
+            .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+          saveLocalSales(next);
+          return next;
+        });
+        applyStockDeltasLocally(true);
+        return nextSale;
+      }
+
+      const client = getSupabaseClient(settings);
+      if (!client) throw new Error('Supabase non configuré.');
+      const updated = await sbUpdateSale(client, id, payload, previousSale, products);
+      setSales((prev) =>
+        prev
+          .map((sale) => (sale.id === id ? updated : sale))
+          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+      );
+      applyStockDeltasLocally(false);
+      return updated;
+    },
+    [offlineQueue, products, sales, settings, usingSupabase]
+  );
+
   const restoreDemoData = useCallback(() => {
     if (usingSupabase) return;
     const restored = resetLocalDemoData();
@@ -726,6 +835,7 @@ export function useArgosData(settings: ArgosSettings) {
     editProduct,
     removeProduct,
     addSale,
+    editSale,
     removeSale,
     updateSalePaymentMethod,
     linkSaleSumUpId,

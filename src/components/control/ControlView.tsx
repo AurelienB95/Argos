@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   CreditCard,
+  Pencil,
   RefreshCw,
   Search,
   Trash2,
@@ -14,13 +15,16 @@ import type {
   Channel,
   PaymentMethod,
   PeriodFilter,
+  Product,
   Sale,
   SumUpDateRange,
   SumUpSyncStatus,
+  UpdateSalePayload,
 } from '../../types';
 import {
   computeReconciliation,
   detectDuplicateSales,
+  filterSalesByDateRange,
   filterSalesByPeriod,
   formatCurrency,
   formatDateTime,
@@ -30,15 +34,23 @@ import {
   roundCurrency,
 } from '../../utils/analytics';
 import {ConfirmDialog} from '../common/ConfirmDialog';
+import {EditSaleModal} from './EditSaleModal';
+import {SalesTimelineView} from './SalesTimelineView';
+
+export type ControlViewMode = 'journal' | 'timeline';
 
 interface ControlViewProps {
   channels: Channel[];
+  products: Product[];
   sales: Sale[];
   sumupStatus: SumUpSyncStatus;
   discrepancyCount: number;
+  initialViewMode?: ControlViewMode;
+  initialChannelId?: string | null;
   onStartSumUpSync: (dateRange?: SumUpDateRange) => void;
   onClearSumUpNotice: () => void;
   onOpenSumUpReview: () => void;
+  onEditSale: (id: string, payload: UpdateSalePayload) => Promise<Sale>;
   onDeleteSale: (id: string) => Promise<void>;
 }
 
@@ -60,28 +72,41 @@ const PERIOD_LABELS: Record<PeriodFilter, string> = {
 
 export function ControlView({
   channels,
+  products,
   sales,
   sumupStatus,
   discrepancyCount,
+  initialViewMode = 'journal',
+  initialChannelId = null,
   onStartSumUpSync,
   onClearSumUpNotice,
   onOpenSumUpReview,
+  onEditSale,
   onDeleteSale,
 }: ControlViewProps) {
+  const [viewMode, setViewMode] = useState<ControlViewMode>(initialViewMode);
+  const [timelineSortOrder, setTimelineSortOrder] = useState<'asc' | 'desc'>('asc');
   const [period, setPeriod] = useState<PeriodFilter>('month');
-  const [channelFilter, setChannelFilter] = useState<string>('all');
+  const [filterFromDate, setFilterFromDate] = useState('');
+  const [filterToDate, setFilterToDate] = useState('');
+  const [channelFilter, setChannelFilter] = useState<string>(initialChannelId ?? 'all');
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [syncFromDate, setSyncFromDate] = useState('');
   const [syncToDate, setSyncToDate] = useState('');
 
+  const [saleToEdit, setSaleToEdit] = useState<Sale | null>(null);
   const [saleToDelete, setSaleToDelete] = useState<Sale | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
+  const hasCustomDateRange = Boolean(filterFromDate || filterToDate);
+
   const filteredSales = useMemo(() => {
-    const byPeriod = filterSalesByPeriod(sales, period);
+    const byPeriod = hasCustomDateRange
+      ? filterSalesByDateRange(sales, filterFromDate, filterToDate)
+      : filterSalesByPeriod(sales, period);
     const query = searchQuery.trim().toLowerCase();
     return byPeriod.filter((sale) => {
       if (paymentFilter !== 'all' && sale.payment_method !== paymentFilter) return false;
@@ -105,7 +130,25 @@ export function ControlView({
       }
       return true;
     });
-  }, [sales, channels, period, channelFilter, paymentFilter, searchQuery]);
+  }, [
+    sales,
+    channels,
+    period,
+    hasCustomDateRange,
+    filterFromDate,
+    filterToDate,
+    channelFilter,
+    paymentFilter,
+    searchQuery,
+  ]);
+
+  const activePeriodLabel = hasCustomDateRange
+    ? filterFromDate && filterToDate
+      ? `${filterFromDate} → ${filterToDate}`
+      : filterFromDate
+        ? `Depuis ${filterFromDate}`
+        : `Jusqu'au ${filterToDate}`
+    : PERIOD_LABELS[period];
 
   const reconciliation = useMemo(() => computeReconciliation(filteredSales), [filteredSales]);
   const duplicateReport = useMemo(() => detectDuplicateSales(filteredSales), [filteredSales]);
@@ -306,7 +349,7 @@ export function ControlView({
         <div className="rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b] p-5">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-medium text-stone-500 dark:text-stone-400">
-              Total journal · {PERIOD_LABELS[period]}
+              Total journal · {activePeriodLabel}
             </p>
             <span className="text-xs font-mono tabular-nums text-stone-500 dark:text-stone-400">
               {reconciliation.saleCount} vente{reconciliation.saleCount > 1 ? 's' : ''}
@@ -365,18 +408,23 @@ export function ControlView({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div
             role="group"
-            aria-label="Filtrer le journal par période"
+            aria-label="Mode d'affichage du suivi"
             className="inline-flex p-1 rounded-xl bg-stone-200/70 dark:bg-white/[0.06] shrink-0"
           >
-            {PERIOD_OPTIONS.map((option) => {
-              const active = period === option.id;
+            {(
+              [
+                {id: 'journal', label: 'Journal & pointage'},
+                {id: 'timeline', label: 'Suivi chronologique'},
+              ] as const
+            ).map((option) => {
+              const active = viewMode === option.id;
               return (
                 <button
                   key={option.id}
                   type="button"
-                  onClick={() => setPeriod(option.id)}
+                  onClick={() => setViewMode(option.id)}
                   aria-pressed={active}
-                  className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`min-h-[36px] px-3.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                     active
                       ? 'bg-white text-stone-900 shadow-xs dark:bg-[#1e2128] dark:text-stone-50'
                       : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
@@ -386,6 +434,83 @@ export function ControlView({
                 </button>
               );
             })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              role="group"
+              aria-label="Filtrer le journal par période"
+              className="inline-flex p-1 rounded-xl bg-stone-200/70 dark:bg-white/[0.06] shrink-0"
+            >
+              {PERIOD_OPTIONS.map((option) => {
+                const active = !hasCustomDateRange && period === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => {
+                      setFilterFromDate('');
+                      setFilterToDate('');
+                      setPeriod(option.id);
+                    }}
+                    aria-pressed={active}
+                    className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      active
+                        ? 'bg-white text-stone-900 shadow-xs dark:bg-[#1e2128] dark:text-stone-50'
+                        : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1.5 rounded-xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#14161b] px-2.5 min-h-[44px]">
+              <label
+                htmlFor="journal-filter-from"
+                className="text-[11px] text-stone-500 dark:text-stone-400 whitespace-nowrap"
+              >
+                Du
+              </label>
+              <input
+                id="journal-filter-from"
+                type="date"
+                value={filterFromDate}
+                max={filterToDate || undefined}
+                onChange={(e) => setFilterFromDate(e.target.value)}
+                aria-label="Date de début du suivi"
+                className="bg-transparent text-xs text-stone-900 dark:text-stone-100 [color-scheme:light] dark:[color-scheme:dark] focus:outline-none"
+              />
+              <label
+                htmlFor="journal-filter-to"
+                className="text-[11px] text-stone-500 dark:text-stone-400 whitespace-nowrap pl-1"
+              >
+                Au
+              </label>
+              <input
+                id="journal-filter-to"
+                type="date"
+                value={filterToDate}
+                min={filterFromDate || undefined}
+                onChange={(e) => setFilterToDate(e.target.value)}
+                aria-label="Date de fin du suivi"
+                className="bg-transparent text-xs text-stone-900 dark:text-stone-100 [color-scheme:light] dark:[color-scheme:dark] focus:outline-none"
+              />
+              {hasCustomDateRange && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterFromDate('');
+                    setFilterToDate('');
+                  }}
+                  aria-label="Réinitialiser la période personnalisée"
+                  className="text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer pl-0.5"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -453,11 +578,22 @@ export function ControlView({
         </div>
       </div>
 
-      {/* Detailed Journal (sales + sale_items) */}
-      <section
-        aria-labelledby="journal-heading"
-        className="rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b] overflow-hidden"
-      >
+      {viewMode === 'timeline' ? (
+        <SalesTimelineView
+          sales={filteredSales}
+          channels={channels}
+          sortOrder={timelineSortOrder}
+          onChangeSortOrder={setTimelineSortOrder}
+          duplicateSaleIds={duplicateReport.duplicateSaleIds}
+          onEditSale={setSaleToEdit}
+          onDeleteSale={setSaleToDelete}
+        />
+      ) : (
+        /* Detailed Journal (sales + sale_items) */
+        <section
+          aria-labelledby="journal-heading"
+          className="rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b] overflow-hidden"
+        >
         <div className="px-5 py-4 border-b border-stone-200/80 dark:border-white/[0.07] flex items-center justify-between">
           <h2
             id="journal-heading"
@@ -540,14 +676,24 @@ export function ControlView({
                         </p>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => setSaleToDelete(sale)}
-                        aria-label={`Annuler la vente du ${formatDateTime(sale.created_at)}`}
-                        className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-xl text-stone-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
-                      >
-                        <Trash2 className="h-4 w-4" aria-hidden="true" />
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setSaleToEdit(sale)}
+                          aria-label={`Modifier la vente du ${formatDateTime(sale.created_at)}`}
+                          className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-xl text-stone-400 hover:text-amber-700 dark:hover:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/10 cursor-pointer"
+                        >
+                          <Pencil className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSaleToDelete(sale)}
+                          aria-label={`Annuler la vente du ${formatDateTime(sale.created_at)}`}
+                          className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-xl text-stone-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -596,6 +742,19 @@ export function ControlView({
           </ul>
         )}
       </section>
+      )}
+
+      <EditSaleModal
+        sale={saleToEdit}
+        channels={channels}
+        products={products}
+        onClose={() => setSaleToEdit(null)}
+        onSave={async (id, payload) => {
+          const updated = await onEditSale(id, payload);
+          setFeedback(`Vente du ${formatDateTime(updated.created_at)} mise à jour.`);
+          return updated;
+        }}
+      />
 
       <ConfirmDialog
         open={Boolean(saleToDelete)}

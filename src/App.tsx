@@ -10,7 +10,7 @@ import {SumUpDiscrepancyBanner} from './components/sumup/SumUpDiscrepancyBanner'
 import {SumUpReconcileModal} from './components/sumup/SumUpReconcileModal';
 import {DashboardView} from './components/dashboard/DashboardView';
 import {SalesView} from './components/sales/SalesView';
-import {ControlView} from './components/control/ControlView';
+import {ControlView, type ControlViewMode} from './components/control/ControlView';
 import {ProductsView} from './components/products/ProductsView';
 import {ChannelsView} from './components/channels/ChannelsView';
 import {SettingsView} from './components/settings/SettingsView';
@@ -25,6 +25,10 @@ function getTabFromHash(): TabId {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>(() => getTabFromHash());
+  const [controlLaunch, setControlLaunch] = useState<{mode: ControlViewMode; seq: number}>({
+    mode: 'journal',
+    seq: 0,
+  });
   const {settings, updateSettings} = useSettings();
   const {theme, setTheme, toggleTheme} = useTheme();
   const {
@@ -49,6 +53,7 @@ export default function App() {
     editProduct,
     removeProduct,
     addSale,
+    editSale,
     removeSale,
     updateSalePaymentMethod,
     linkSaleSumUpId,
@@ -115,6 +120,10 @@ export default function App() {
             error={error}
             onRefresh={() => void refresh()}
             onNavigate={navigateTo}
+            onOpenTimeline={() => {
+              setControlLaunch((prev) => ({mode: 'timeline', seq: prev.seq + 1}));
+              navigateTo('control');
+            }}
           />
         )}
 
@@ -127,6 +136,7 @@ export default function App() {
             onSelectChannel={setActiveChannelId}
             onAddChannel={addChannel}
             onAddSale={addSale}
+            onEditSale={editSale}
             onDeleteSale={removeSale}
             onNavigate={navigateTo}
           />
@@ -134,13 +144,17 @@ export default function App() {
 
         {activeTab === 'control' && (
           <ControlView
+            key={controlLaunch.seq}
+            initialViewMode={controlLaunch.mode}
             channels={channels}
+            products={products}
             sales={sales}
             sumupStatus={sumup.status}
             discrepancyCount={sumup.discrepancies.length}
             onStartSumUpSync={sumup.startSync}
             onClearSumUpNotice={sumup.clearNotice}
             onOpenSumUpReview={sumup.openReview}
+            onEditSale={editSale}
             onDeleteSale={removeSale}
           />
         )}

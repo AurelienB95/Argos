@@ -10,6 +10,7 @@ import {
 import type {Channel, PeriodFilter, Sale, TabId, ThemeMode} from '../../types';
 import type {DataSourceMode} from '../../hooks/useArgosData';
 import {
+  computeChannelComparison,
   computeDashboardStats,
   filterSalesByPeriod,
   formatCurrency,
@@ -29,6 +30,7 @@ interface DashboardViewProps {
   error: string | null;
   onRefresh: () => void;
   onNavigate: (tab: TabId) => void;
+  onOpenTimeline?: () => void;
 }
 
 const PERIOD_OPTIONS: Array<{id: PeriodFilter; label: string}> = [
@@ -54,6 +56,7 @@ export function DashboardView({
   error,
   onRefresh,
   onNavigate,
+  onOpenTimeline,
 }: DashboardViewProps) {
   const [period, setPeriod] = useState<PeriodFilter>('month');
   const [channelFilter, setChannelFilter] = useState<string>('all');
@@ -73,6 +76,16 @@ export function DashboardView({
         selectedChannelId: channelFilter,
       }),
     [filteredSales, channels, channelFilter]
+  );
+
+  // Always compare channels over the selected period (ignoring single-channel filter so side-by-side comparison stays useful)
+  const periodSales = useMemo(
+    () => filterSalesByPeriod(sales, period),
+    [sales, period]
+  );
+  const channelComparison = useMemo(
+    () => computeChannelComparison(periodSales, channels),
+    [periodSales, channels]
   );
 
   const maxProductRevenue = stats.topProducts[0]?.revenue || 1;
@@ -454,106 +467,260 @@ export function DashboardView({
             </section>
           </div>
 
-          {/* Events breakdown & Recent sales */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <section
-              aria-labelledby="events-heading"
-              className="lg:col-span-5 rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b] p-6"
-            >
+          {/* Comparative table: CA & net margin by channel */}
+          <section
+            aria-labelledby="channel-comparison-heading"
+            className="rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b] overflow-hidden"
+          >
+            <div className="px-6 py-4 border-b border-stone-200/80 dark:border-white/[0.07] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2
+                  id="channel-comparison-heading"
+                  className="text-base font-semibold text-stone-900 dark:text-stone-100"
+                >
+                  Comparatif CA &amp; marge nette par canal
+                </h2>
+                <p className="mt-0.5 text-xs text-stone-500 dark:text-stone-400">
+                  {PERIOD_DESCRIPTIONS[period]} · frais de stand déduits une fois par marché, commissions appliquées aux dépôts-ventes.
+                </p>
+              </div>
+              {channelFilter !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setChannelFilter('all')}
+                  className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  Afficher tous les canaux
+                </button>
+              )}
+            </div>
+
+            {channelComparison.rows.length === 0 ? (
+              <div className="p-8 text-center text-sm text-stone-500 dark:text-stone-400">
+                Aucune vente sur cette période.
+              </div>
+            ) : (
+              <>
+                {/* Desktop Table */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-stone-200/70 dark:border-white/[0.06] text-[11px] uppercase tracking-wider text-stone-500 dark:text-stone-400 bg-stone-50/70 dark:bg-white/[0.02]">
+                        <th className="py-3 pl-6 pr-3 font-semibold">Canal</th>
+                        <th className="py-3 px-3 font-semibold text-right">Ventes</th>
+                        <th className="py-3 px-3 font-semibold text-right">CA</th>
+                        <th className="py-3 px-3 font-semibold text-right">Part CA</th>
+                        <th className="py-3 px-3 font-semibold text-right">Panier moy.</th>
+                        <th className="py-3 px-3 font-semibold text-right">Frais / Com.</th>
+                        <th className="py-3 px-3 font-semibold text-right">Marge nette</th>
+                        <th className="py-3 pl-3 pr-6 font-semibold text-right">Taux</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-200/60 dark:divide-white/[0.05] text-sm">
+                      {channelComparison.rows.map((row) => {
+                        const isSelected = Boolean(row.channelId && channelFilter === row.channelId);
+                        const canSelect = Boolean(row.channelId);
+                        return (
+                          <tr
+                            key={row.key}
+                            onClick={() => {
+                              if (!row.channelId) return;
+                              setChannelFilter((prev) =>
+                                prev === row.channelId ? 'all' : row.channelId!
+                              );
+                            }}
+                            className={`transition-colors ${
+                              canSelect ? 'cursor-pointer hover:bg-stone-50 dark:hover:bg-white/[0.03]' : ''
+                            } ${isSelected ? 'bg-amber-50/60 dark:bg-amber-500/[0.07]' : ''}`}
+                          >
+                            <td className="py-3.5 pl-6 pr-3">
+                              <div className="font-medium text-stone-900 dark:text-stone-100">
+                                {row.name}
+                              </div>
+                              {row.channelType && (
+                                <div className="text-xs text-stone-500 dark:text-stone-400">
+                                  {getChannelTypeLabel(row.channelType)}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-3 text-right font-mono tabular-nums text-stone-700 dark:text-stone-300">
+                              {row.saleCount}
+                            </td>
+                            <td className="py-3.5 px-3 text-right font-mono tabular-nums font-semibold text-stone-900 dark:text-stone-50">
+                              {formatCurrency(row.revenue)}
+                            </td>
+                            <td className="py-3.5 px-3 text-right font-mono tabular-nums text-xs text-stone-500 dark:text-stone-400">
+                              {formatPercent(row.shareOfRevenue)}
+                            </td>
+                            <td className="py-3.5 px-3 text-right font-mono tabular-nums text-stone-700 dark:text-stone-300">
+                              {formatCurrency(row.averageBasket)}
+                            </td>
+                            <td className="py-3.5 px-3 text-right font-mono tabular-nums text-xs text-stone-500 dark:text-stone-400">
+                              {row.deductionsTotal > 0 ? `−${formatCurrency(row.deductionsTotal)}` : '—'}
+                            </td>
+                            <td
+                              className={`py-3.5 px-3 text-right font-mono tabular-nums font-semibold ${
+                                row.netMargin < 0
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : 'text-amber-700 dark:text-amber-400'
+                              }`}
+                            >
+                              {formatCurrency(row.netMargin)}
+                            </td>
+                            <td className="py-3.5 pl-3 pr-6 text-right font-mono tabular-nums text-xs text-stone-600 dark:text-stone-300">
+                              {formatPercent(row.netMarginRate)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr className="border-t border-stone-200 dark:border-white/[0.1] bg-stone-50 dark:bg-white/[0.03] text-sm font-semibold">
+                        <td className="py-3.5 pl-6 pr-3 text-stone-900 dark:text-stone-100">
+                          Total période
+                        </td>
+                        <td className="py-3.5 px-3 text-right font-mono tabular-nums text-stone-900 dark:text-stone-100">
+                          {channelComparison.totalSales}
+                        </td>
+                        <td className="py-3.5 px-3 text-right font-mono tabular-nums text-stone-900 dark:text-stone-50">
+                          {formatCurrency(channelComparison.totalRevenue)}
+                        </td>
+                        <td className="py-3.5 px-3 text-right font-mono tabular-nums text-xs text-stone-500 dark:text-stone-400">
+                          100,0 %
+                        </td>
+                        <td className="py-3.5 px-3 text-right font-mono tabular-nums text-stone-700 dark:text-stone-300">
+                          {channelComparison.totalSales > 0
+                            ? formatCurrency(
+                                channelComparison.totalRevenue / channelComparison.totalSales
+                              )
+                            : formatCurrency(0)}
+                        </td>
+                        <td className="py-3.5 px-3 text-right font-mono tabular-nums text-xs text-stone-500 dark:text-stone-400">
+                          {channelComparison.totalDeductions > 0
+                            ? `−${formatCurrency(channelComparison.totalDeductions)}`
+                            : '—'}
+                        </td>
+                        <td
+                          className={`py-3.5 px-3 text-right font-mono tabular-nums ${
+                            channelComparison.totalNetMargin < 0
+                              ? 'text-red-600 dark:text-red-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                          }`}
+                        >
+                          {formatCurrency(channelComparison.totalNetMargin)}
+                        </td>
+                        <td className="py-3.5 pl-3 pr-6 text-right font-mono tabular-nums text-xs text-stone-700 dark:text-stone-300">
+                          {formatPercent(channelComparison.overallNetMarginRate)}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+
+                {/* Mobile Stacked Cards */}
+                <div className="md:hidden divide-y divide-stone-200/70 dark:divide-white/[0.06]">
+                  {channelComparison.rows.map((row) => (
+                    <div key={row.key} className="p-4 space-y-2">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-stone-900 dark:text-stone-100 truncate">
+                            {row.name}
+                          </p>
+                          <p className="text-xs text-stone-500 dark:text-stone-400 tabular-nums">
+                            {row.channelType ? `${getChannelTypeLabel(row.channelType)} · ` : ''}
+                            {row.saleCount} vente{row.saleCount > 1 ? 's' : ''} · {formatPercent(row.shareOfRevenue)}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="font-mono tabular-nums text-sm font-semibold text-stone-900 dark:text-stone-50">
+                            {formatCurrency(row.revenue)}
+                          </p>
+                          <p
+                            className={`font-mono tabular-nums text-xs font-medium ${
+                              row.netMargin < 0
+                                ? 'text-red-600 dark:text-red-400'
+                                : 'text-amber-700 dark:text-amber-400'
+                            }`}
+                          >
+                            Nette {formatCurrency(row.netMargin)} ({formatPercent(row.netMarginRate)})
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] text-stone-500 dark:text-stone-400 tabular-nums">
+                        <span>Panier moy. {formatCurrency(row.averageBasket)}</span>
+                        <span>
+                          {row.deductionsTotal > 0
+                            ? `Frais / Com. −${formatCurrency(row.deductionsTotal)}`
+                            : 'Aucun frais'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* Recent sales */}
+          <section
+            aria-labelledby="recent-sales-heading"
+            className="rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b] p-6"
+          >
+            <div className="flex items-center justify-between gap-4">
               <h2
-                id="events-heading"
+                id="recent-sales-heading"
                 className="text-base font-semibold text-stone-900 dark:text-stone-100"
               >
-                Rentabilité par canal / marché
+                Dernières ventes
               </h2>
-              <div className="mt-4 divide-y divide-stone-200/70 dark:divide-white/[0.06]">
-                {stats.eventBreakdown.map((evt) => (
-                  <div key={evt.name} className="py-3 flex items-center justify-between gap-4">
+              <button
+                type="button"
+                onClick={() => (onOpenTimeline ? onOpenTimeline() : onNavigate('control'))}
+                className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline cursor-pointer whitespace-nowrap"
+              >
+                Suivi chronologique
+              </button>
+            </div>
+            <div className="mt-4 divide-y divide-stone-200/70 dark:divide-white/[0.06]">
+              {recentSales.map((sale) => {
+                const itemCount = sale.items.reduce(
+                  (sum, i) => (!i.product_id && i.unit_price < 0 ? sum : sum + i.quantity),
+                  0
+                );
+                const channel = resolveSaleChannel(sale, channels);
+                return (
+                  <div key={sale.id} className="py-3 flex items-center justify-between gap-4">
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-stone-900 dark:text-stone-100 truncate">
-                        {evt.name}
-                        {evt.channelType && (
-                          <span className="ml-1.5 text-xs font-normal text-stone-500 dark:text-stone-400">
-                            · {getChannelTypeLabel(evt.channelType)}
-                          </span>
-                        )}
+                        {channel?.name || sale.event_name || 'Vente directe'}
                       </p>
-                      <p className="text-xs text-stone-500 dark:text-stone-400 tabular-nums">
-                        {evt.saleCount} vente{evt.saleCount > 1 ? 's' : ''}
-                        {evt.standFee > 0 ? ` · Stand −${formatCurrency(evt.standFee)}` : ''}
-                        {evt.commission > 0 ? ` · Com. −${formatCurrency(evt.commission)}` : ''}
+                      <p className="text-xs text-stone-500 dark:text-stone-400 truncate">
+                        {formatDateTime(sale.created_at)}
+                        <span aria-hidden="true"> · </span>
+                        <span>{sale.payment_method}</span>
+                        {itemCount > 0 && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span className="tabular-nums">
+                              {itemCount} article{itemCount > 1 ? 's' : ''}
+                            </span>
+                          </>
+                        )}
                       </p>
                     </div>
                     <div className="text-right shrink-0">
                       <p className="font-mono tabular-nums text-sm font-semibold text-stone-900 dark:text-stone-100">
-                        {formatCurrency(evt.revenue)}
+                        {formatCurrency(sale.total_amount)}
                       </p>
-                      <p className="font-mono tabular-nums text-xs text-amber-700 dark:text-amber-400">
-                        Nette {formatCurrency(evt.margin)}
+                      <p className="font-mono tabular-nums text-xs text-stone-500 dark:text-stone-400">
+                        +{formatCurrency(sale.net_margin)}
                       </p>
                     </div>
                   </div>
-                ))}
-              </div>
-            </section>
-
-            <section
-              aria-labelledby="recent-sales-heading"
-              className="lg:col-span-7 rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b] p-6"
-            >
-              <div className="flex items-center justify-between gap-4">
-                <h2
-                  id="recent-sales-heading"
-                  className="text-base font-semibold text-stone-900 dark:text-stone-100"
-                >
-                  Dernières ventes
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('control')}
-                  className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline cursor-pointer whitespace-nowrap"
-                >
-                  Ouvrir le journal
-                </button>
-              </div>
-              <div className="mt-4 divide-y divide-stone-200/70 dark:divide-white/[0.06]">
-                {recentSales.map((sale) => {
-                  const itemCount = sale.items.reduce((sum, i) => sum + i.quantity, 0);
-                  const channel = resolveSaleChannel(sale, channels);
-                  return (
-                    <div key={sale.id} className="py-3 flex items-center justify-between gap-4">
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-stone-900 dark:text-stone-100 truncate">
-                          {channel?.name || sale.event_name || 'Vente directe'}
-                        </p>
-                        <p className="text-xs text-stone-500 dark:text-stone-400 truncate">
-                          {formatDateTime(sale.created_at)}
-                          <span aria-hidden="true"> · </span>
-                          <span>{sale.payment_method}</span>
-                          {itemCount > 0 && (
-                            <>
-                              <span aria-hidden="true"> · </span>
-                              <span className="tabular-nums">
-                                {itemCount} article{itemCount > 1 ? 's' : ''}
-                              </span>
-                            </>
-                          )}
-                        </p>
-                      </div>
-                      <div className="text-right shrink-0">
-                        <p className="font-mono tabular-nums text-sm font-semibold text-stone-900 dark:text-stone-100">
-                          {formatCurrency(sale.total_amount)}
-                        </p>
-                        <p className="font-mono tabular-nums text-xs text-stone-500 dark:text-stone-400">
-                          +{formatCurrency(sale.net_margin)}
-                        </p>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          </div>
+                );
+              })}
+            </div>
+          </section>
         </>
       )}
     </div>

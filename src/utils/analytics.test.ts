@@ -1,16 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildDiscountSaleItem,
+  calculateCartDiscount,
   calculateCartTotals,
   calculateUnitMargin,
+  computeChannelComparison,
   computeChannelLiveStats,
   computeDashboardStats,
   computeHourlySalesSeries,
   computeMultiChannelLiveStats,
   computeReconciliation,
+  computeSaleStockDeltas,
   detectDuplicateSales,
+  distributeDiscountAcrossPositiveItems,
   filterNewSumUpTransactions,
   filterSalesByChannels,
+  filterSalesByDateRange,
   filterSalesByPeriod,
   findChannelForDate,
   formatSaleItemPaymentMethod,
@@ -18,6 +24,7 @@ import {
   getDefaultSumUpProxyUrl,
   getPaymentMethodCandidates,
   groupDiscrepanciesByAutoChannel,
+  groupSalesChronologically,
   isLikelyNetworkError,
   isPaymentMethodCheckError,
   isValidSupabaseUrl,
@@ -932,3 +939,166 @@ test('mergeSalesWithQueue deduplicates queued sales matching an existing sumup_t
   assert.equal(merged.some((s) => s.id === 'local-unique-uuid'), true);
 });
 
+test('filterSalesByDateRange and groupSalesChronologically order days and compute chronological cumulative totals', () => {
+  const s1 = makeSale({
+    id: 't1',
+    total_amount: 20,
+    payment_method: 'CB',
+    created_at: new Date(2026, 11, 10, 9, 15).toISOString(),
+  });
+  const s2 = makeSale({
+    id: 't2',
+    total_amount: 35,
+    payment_method: 'Espèces',
+    created_at: new Date(2026, 11, 10, 14, 45).toISOString(),
+  });
+  const s3 = makeSale({
+    id: 't3',
+    total_amount: 15,
+    payment_method: 'CB',
+    created_at: new Date(2026, 11, 12, 11, 0).toISOString(),
+  });
+
+  const ranged = filterSalesByDateRange([s1, s2, s3], '2026-12-10', '2026-12-11');
+  assert.equal(ranged.length, 2);
+
+  const ascDays = groupSalesChronologically([s3, s1, s2], 'asc');
+  assert.equal(ascDays.length, 2);
+  assert.equal(ascDays[0].dateKey, '2026-12-10');
+  assert.equal(ascDays[0].revenue, 55);
+  assert.equal(ascDays[0].entries[0].sale.id, 't1');
+  assert.equal(ascDays[0].entries[0].runningTotal, 20);
+  assert.equal(ascDays[0].entries[1].sale.id, 't2');
+  assert.equal(ascDays[0].entries[1].runningTotal, 55);
+  assert.equal(ascDays[1].dateKey, '2026-12-12');
+  assert.equal(ascDays[1].entries[0].runningTotal, 70);
+
+  const descDays = groupSalesChronologically([s1, s2, s3], 'desc');
+  assert.equal(descDays[0].dateKey, '2026-12-12');
+  assert.equal(descDays[0].entries[0].runningTotal, 70);
+  assert.equal(descDays[1].entries[0].sale.id, 't2');
+  assert.equal(descDays[1].entries[0].runningTotal, 55);
+  assert.equal(descDays[1].entries[1].sale.id, 't1');
+  assert.equal(descDays[1].entries[1].runningTotal, 20);
+});
+
+test('calculateCartDiscount, buildDiscountSaleItem, and distributeDiscountAcrossPositiveItems handle percent and euro discounts accurately', () => {
+  const pct = calculateCartDiscount(50, 'percent', 10);
+  assert.equal(pct.discountAmount, 5);
+  assert.equal(pct.total, 45);
+  assert.equal(pct.label, 'Remise (−10 %)');
+
+  const euro = calculateCartDiscount(20, 'amount', 35);
+  assert.equal(euro.discountAmount, 20);
+  assert.equal(euro.total, 0);
+
+  const line = buildDiscountSaleItem('percent', 15, 40);
+  assert.ok(line);
+  assert.equal(line.product_id, null);
+  assert.equal(line.unit_price, -6);
+  assert.equal(line.unit_cost, 0);
+
+  const distributed = distributeDiscountAcrossPositiveItems([
+    {product_id: 'p1', product_name: 'Bougie A', quantity: 1, unit_price: 20, unit_cost: 6},
+    {product_id: 'p2', product_name: 'Bougie B', quantity: 1, unit_price: 10, unit_cost: 3},
+    {product_id: null, product_name: 'Remise (−10 %)', quantity: 1, unit_price: -3, unit_cost: 0},
+  ]);
+  assert.equal(distributed.length, 2);
+  const distributedSum = distributed.reduce((sum, i) => sum + i.unit_price * i.quantity, 0);
+  assert.equal(Math.round(distributedSum * 100) / 100, 27);
+});
+
+test('computeSaleStockDeltas tracks quantity changes, removals, and product swaps', () => {
+  const deltas = computeSaleStockDeltas(
+    [
+      {product_id: 'p1', quantity: 2},
+      {product_id: 'p2', quantity: 1},
+    ],
+    [
+      {product_id: 'p1', quantity: 5},
+      {product_id: 'p3', quantity: 2},
+      {product_id: null, quantity: 1},
+    ]
+  );
+
+  assert.equal(deltas.get('p1'), 3); // consume 3 more
+  assert.equal(deltas.get('p2'), -1); // restore 1
+  assert.equal(deltas.get('p3'), 2); // consume 2
+  assert.equal(deltas.size, 3);
+});
+
+test('computeChannelComparison calculates stand fees once, consignment commissions, shares, and ignores discount lines in itemCount', () => {
+  const channels: Channel[] = [
+    {
+      id: 'm1',
+      name: 'Marché Noël',
+      type: 'market',
+      stand_fee: 40,
+      commission_rate: 0,
+      start_date: '2026-12-10',
+      end_date: '2026-12-10',
+      is_active: true,
+      created_at: '2026-12-01T00:00:00Z',
+    },
+    {
+      id: 'c1',
+      name: 'Concept Store',
+      type: 'consignment',
+      stand_fee: 0,
+      commission_rate: 20,
+      start_date: null,
+      end_date: null,
+      is_active: true,
+      created_at: '2026-12-01T00:00:00Z',
+    },
+  ];
+  const sales: Sale[] = [
+    makeSale({
+      id: 's1',
+      channel_id: 'm1',
+      total_amount: 60,
+      total_cost: 20,
+      net_margin: 40,
+      items: [
+        {id: 'i1', sale_id: 's1', product_id: 'p1', product_name: 'A', quantity: 3, unit_price: 22, unit_cost: 6.67},
+        {id: 'i2', sale_id: 's1', product_id: null, product_name: 'Remise (−6,00 €)', quantity: 1, unit_price: -6, unit_cost: 0},
+      ],
+    }),
+    makeSale({
+      id: 's2',
+      channel_id: 'm1',
+      total_amount: 40,
+      total_cost: 10,
+      net_margin: 30,
+      items: [{id: 'i3', sale_id: 's2', product_id: 'p2', product_name: 'B', quantity: 2, unit_price: 20, unit_cost: 5}],
+    }),
+    makeSale({
+      id: 's3',
+      channel_id: 'c1',
+      total_amount: 100,
+      total_cost: 30,
+      net_margin: 70,
+      items: [{id: 'i4', sale_id: 's3', product_id: 'p1', product_name: 'A', quantity: 5, unit_price: 20, unit_cost: 6}],
+    }),
+  ];
+
+  const report = computeChannelComparison(sales, channels);
+  assert.equal(report.rows.length, 2);
+  assert.equal(report.totalRevenue, 200);
+  assert.equal(report.totalItems, 10); // discount line excluded
+  assert.equal(report.totalStandFees, 40); // applied once per market
+  assert.equal(report.totalCommissions, 20); // 20% of 100€
+  assert.equal(report.totalNetMargin, 80); // (40 + 30 + 70) - 40 - 20
+
+  const marketRow = report.rows.find((r) => r.channelId === 'm1');
+  assert.ok(marketRow);
+  assert.equal(marketRow.saleCount, 2);
+  assert.equal(marketRow.itemCount, 5);
+  assert.equal(marketRow.averageBasket, 50);
+  assert.equal(marketRow.shareOfRevenue, 50);
+  assert.equal(marketRow.standFee, 40);
+  assert.equal(marketRow.netMargin, 30);
+
+  const dashStats = computeDashboardStats(sales, channels);
+  assert.equal(dashStats.topProducts.some((p) => p.name.includes('Remise')), false);
+});

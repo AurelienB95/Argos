@@ -10,6 +10,8 @@ export type ChannelType = 'market' | 'consignment' | 'direct';
 
 export type SalesViewMode = 'cards' | 'list';
 
+export type DiscountType = 'none' | 'percent' | 'amount';
+
 export interface ArgosSettings {
   supabaseUrl: string;
   supabaseKey: string;
@@ -71,6 +73,14 @@ export interface Sale {
   pendingSync?: boolean;
 }
 
+export interface SaleItemInput {
+  product_id: string | null;
+  product_name: string;
+  quantity: number;
+  unit_price: number;
+  unit_cost: number;
+}
+
 export interface NewSalePayload {
   id?: string;
   payment_method: PaymentMethod;
@@ -78,13 +88,15 @@ export interface NewSalePayload {
   event_name?: string | null;
   sumup_transaction_id?: string | null;
   created_at?: string;
-  items: Array<{
-    product_id: string | null;
-    product_name: string;
-    quantity: number;
-    unit_price: number;
-    unit_cost: number;
-  }>;
+  items: SaleItemInput[];
+}
+
+export interface UpdateSalePayload {
+  payment_method: PaymentMethod;
+  channel_id: string | null;
+  event_name: string | null;
+  created_at: string;
+  items: SaleItemInput[];
 }
 
 export interface QueuedSale {
@@ -234,4 +246,35 @@ export interface ReconciliationSummary {
   manualCardCount: number;
   cashTotal: number;
   cashCount: number;
+}
+
+export interface ChannelComparisonRow {
+  key: string;
+  channelId: string | null;
+  name: string;
+  channelType: ChannelType | null;
+  saleCount: number;
+  itemCount: number;
+  revenue: number;
+  shareOfRevenue: number;
+  averageBasket: number;
+  grossMargin: number;
+  standFee: number;
+  commission: number;
+  deductionsTotal: number;
+  netMargin: number;
+  netMarginRate: number;
+}
+
+export interface ChannelComparisonReport {
+  rows: ChannelComparisonRow[];
+  totalSales: number;
+  totalItems: number;
+  totalRevenue: number;
+  totalGrossMargin: number;
+  totalStandFees: number;
+  totalCommissions: number;
+  totalDeductions: number;
+  totalNetMargin: number;
+  overallNetMarginRate: number;
 }

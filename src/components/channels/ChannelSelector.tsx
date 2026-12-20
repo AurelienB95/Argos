@@ -14,8 +14,10 @@ interface ChannelSelectorProps {
   onOpenCreateModal: () => void;
   filterChannelIds?: string[];
   hasUnassignedSales?: boolean;
+  isFollowingActiveChannel?: boolean;
   onToggleFilterChannel?: (channelId: string) => void;
   onSelectAllFilterChannels?: () => void;
+  onFollowActiveChannel?: () => void;
 }
 
 export function ChannelSelector({
@@ -25,8 +27,10 @@ export function ChannelSelector({
   onOpenCreateModal,
   filterChannelIds = [],
   hasUnassignedSales = false,
+  isFollowingActiveChannel = true,
   onToggleFilterChannel,
   onSelectAllFilterChannels,
+  onFollowActiveChannel,
 }: ChannelSelectorProps) {
   const activeChannel = channels.find((c) => c.id === activeChannelId) ?? null;
   const showMultiFilter = Boolean(onToggleFilterChannel && onSelectAllFilterChannels);
@@ -91,6 +95,14 @@ export function ChannelSelector({
               aria-hidden="true"
             />
           </div>
+
+          <p className="text-xs text-stone-500 dark:text-stone-400">
+            {isFollowingActiveChannel && activeChannel
+              ? 'Rattache vos nouvelles ventes et filtre les totaux ci-dessous.'
+              : activeChannel
+                ? `Nouvelles ventes rattachées à ${activeChannel.name} (affichage personnalisé).`
+                : 'Créez un canal pour rattacher vos nouvelles ventes.'}
+          </p>
         </div>
 
         <button
@@ -109,9 +121,20 @@ export function ChannelSelector({
             <span className="text-xs font-medium text-stone-500 dark:text-stone-400">
               Affichage des totaux &amp; dernières ventes
             </span>
-            <span className="text-xs text-stone-600 dark:text-stone-300 font-medium">
-              {filterSummary}
-            </span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="text-xs text-stone-600 dark:text-stone-300 font-medium">
+                {filterSummary}
+              </span>
+              {!isFollowingActiveChannel && activeChannel && onFollowActiveChannel && (
+                <button
+                  type="button"
+                  onClick={onFollowActiveChannel}
+                  className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  Revenir au canal actif
+                </button>
+              )}
+            </div>
           </div>
 
           <div

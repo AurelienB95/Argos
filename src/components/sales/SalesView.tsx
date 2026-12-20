@@ -7,6 +7,8 @@ import {
   LayoutGrid,
   List,
   Minus,
+  Pencil,
+  Percent,
   Plus,
   ShoppingBag,
   Trash2,
@@ -15,15 +17,19 @@ import {
 import type {
   Channel,
   ChannelInput,
+  DiscountType,
   NewSalePayload,
   PaymentMethod,
   Product,
   Sale,
   SalesViewMode,
   TabId,
+  UpdateSalePayload,
 } from '../../types';
 import {loadSalesViewMode, saveSalesViewMode} from '../../services/storage';
 import {
+  buildDiscountSaleItem,
+  calculateCartDiscount,
   calculateCartTotals,
   computeMultiChannelLiveStats,
   filterSalesByChannels,
@@ -32,10 +38,12 @@ import {
   formatPercent,
   getChannelTypeLabel,
   resolveSaleChannel,
+  roundCurrency,
 } from '../../utils/analytics';
 import {ChannelSelector} from '../channels/ChannelSelector';
 import {ChannelModal} from '../channels/ChannelModal';
 import {ConfirmDialog} from '../common/ConfirmDialog';
+import {EditSaleModal} from '../control/EditSaleModal';
 
 interface SalesViewProps {
   products: Product[];
@@ -45,6 +53,7 @@ interface SalesViewProps {
   onSelectChannel: (channelId: string | null) => void;
   onAddChannel: (input: ChannelInput) => Promise<Channel>;
   onAddSale: (payload: NewSalePayload) => Promise<Sale>;
+  onEditSale: (id: string, payload: UpdateSalePayload) => Promise<Sale>;
   onDeleteSale: (id: string) => Promise<void>;
   onNavigate: (tab: TabId) => void;
 }
@@ -59,6 +68,7 @@ export function SalesView({
   onSelectChannel,
   onAddChannel,
   onAddSale,
+  onEditSale,
   onDeleteSale,
   onNavigate,
 }: SalesViewProps) {
@@ -74,24 +84,44 @@ export function SalesView({
 
   const [cart, setCart] = useState<Record<string, number>>({});
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CB');
+  const [discountType, setDiscountType] = useState<DiscountType>('none');
+  const [discountValueInput, setDiscountValueInput] = useState<string>('');
   const [eventName, setEventName] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const [selectedFilterChannelIds, setSelectedFilterChannelIds] = useState<string[]>([]);
+  // null = linked to activeChannelId (default); string[] = custom multi-channel or 'Tous' ([]) filter
+  const [selectedFilterChannelIds, setSelectedFilterChannelIds] = useState<string[] | null>(null);
   const [historyFilter, setHistoryFilter] = useState<PaymentFilter>('all');
+  const [saleToEdit, setSaleToEdit] = useState<Sale | null>(null);
   const [saleToDelete, setSaleToDelete] = useState<Sale | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  const effectiveFilterChannelIds = useMemo(
-    () =>
-      selectedFilterChannelIds.filter(
-        (id) => id === 'unassigned' || channels.some((c) => c.id === id)
-      ),
-    [selectedFilterChannelIds, channels]
-  );
+  const effectiveFilterChannelIds = useMemo(() => {
+    if (selectedFilterChannelIds === null) {
+      return activeChannel ? [activeChannel.id] : [];
+    }
+    return selectedFilterChannelIds.filter(
+      (id) => id === 'unassigned' || channels.some((c) => c.id === id)
+    );
+  }, [selectedFilterChannelIds, activeChannel, channels]);
+
+  const isFollowingActiveChannel = useMemo(() => {
+    if (!activeChannel) return effectiveFilterChannelIds.length === 0;
+    return (
+      selectedFilterChannelIds === null ||
+      (effectiveFilterChannelIds.length === 1 && effectiveFilterChannelIds[0] === activeChannel.id)
+    );
+  }, [selectedFilterChannelIds, effectiveFilterChannelIds, activeChannel]);
+
+  const singleFilterLabel = useMemo(() => {
+    if (effectiveFilterChannelIds.length !== 1) return null;
+    const id = effectiveFilterChannelIds[0];
+    if (id === 'unassigned') return 'Non rattachées';
+    return channels.find((c) => c.id === id)?.name ?? null;
+  }, [effectiveFilterChannelIds, channels]);
 
   const hasUnassignedSales = useMemo(
     () => sales.some((sale) => resolveSaleChannel(sale, channels) === null),
@@ -108,20 +138,33 @@ export function SalesView({
     [sales, effectiveFilterChannelIds, channels]
   );
 
+  function handleSelectActiveChannel(channelId: string | null) {
+    onSelectChannel(channelId);
+    // Keep totals and recent sales synchronized with the newly selected till channel
+    setSelectedFilterChannelIds(null);
+  }
+
   function handleToggleFilterChannel(channelId: string) {
     setSelectedFilterChannelIds((prev) => {
-      const valid = prev.filter(
-        (id) => id === 'unassigned' || channels.some((c) => c.id === id)
-      );
-      if (valid.includes(channelId)) {
-        return valid.filter((id) => id !== channelId);
+      const base =
+        prev === null
+          ? activeChannel
+            ? [activeChannel.id]
+            : []
+          : prev.filter((id) => id === 'unassigned' || channels.some((c) => c.id === id));
+      if (base.includes(channelId)) {
+        return base.filter((id) => id !== channelId);
       }
-      return [...valid, channelId];
+      return [...base, channelId];
     });
   }
 
   function handleSelectAllFilterChannels() {
     setSelectedFilterChannelIds([]);
+  }
+
+  function handleFollowActiveChannel() {
+    setSelectedFilterChannelIds(null);
   }
 
   function setViewMode(nextMode: SalesViewMode) {
@@ -139,6 +182,24 @@ export function SalesView({
   }, [cart, activeProducts]);
 
   const totals = useMemo(() => calculateCartTotals(cartEntries), [cartEntries]);
+
+  const parsedDiscountValue = useMemo(() => {
+    const normalized = discountValueInput.trim().replace(',', '.');
+    if (!normalized) return 0;
+    const parsed = Number(normalized);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }, [discountValueInput]);
+
+  const discountSummary = useMemo(
+    () => calculateCartDiscount(totals.revenue, discountType, parsedDiscountValue),
+    [totals.revenue, discountType, parsedDiscountValue]
+  );
+
+  const discountedNetMargin = roundCurrency(discountSummary.total - totals.cost);
+  const discountedMarginRate =
+    discountSummary.total > 0
+      ? roundCurrency((discountedNetMargin / discountSummary.total) * 100)
+      : 0;
 
   const recentEvents = useMemo(() => {
     const set = new Set<string>();
@@ -168,6 +229,8 @@ export function SalesView({
 
   function clearCart() {
     setCart({});
+    setDiscountType('none');
+    setDiscountValueInput('');
   }
 
   async function handleRecordSale() {
@@ -177,25 +240,36 @@ export function SalesView({
     setFeedback(null);
 
     const resolvedEventName = eventName.trim() || activeChannel?.name || null;
+    const baseItems = cartEntries.map(({product, quantity}) => ({
+      product_id: product.id,
+      product_name: product.name,
+      quantity,
+      unit_price: product.sale_price,
+      unit_cost: product.cost_price,
+    }));
+    const discountLine = buildDiscountSaleItem(
+      discountType,
+      parsedDiscountValue,
+      totals.revenue
+    );
+    const items = discountLine ? [...baseItems, discountLine] : baseItems;
 
     try {
       const recorded = await onAddSale({
         payment_method: paymentMethod,
         channel_id: activeChannel?.id ?? null,
         event_name: resolvedEventName,
-        items: cartEntries.map(({product, quantity}) => ({
-          product_id: product.id,
-          product_name: product.name,
-          quantity,
-          unit_price: product.sale_price,
-          unit_cost: product.cost_price,
-        })),
+        items,
       });
       setCart({});
+      setDiscountType('none');
+      setDiscountValueInput('');
       setFeedback(
-        `${recorded.pendingSync ? 'Vente mise en file hors-ligne' : 'Vente enregistrée'} (${formatCurrency(totals.revenue)} · ${paymentMethod}${
-          resolvedEventName ? ` · ${resolvedEventName}` : ''
-        }).`
+        `${recorded.pendingSync ? 'Vente mise en file hors-ligne' : 'Vente enregistrée'} (${formatCurrency(discountSummary.total)} · ${paymentMethod}${
+          discountSummary.discountAmount > 0
+            ? ` · ${discountSummary.label}`
+            : ''
+        }${resolvedEventName ? ` · ${resolvedEventName}` : ''}).`
       );
     } catch (err) {
       setErrorBanner(
@@ -283,12 +357,14 @@ export function SalesView({
       <ChannelSelector
         channels={channels}
         activeChannelId={activeChannelId}
-        onSelectChannel={onSelectChannel}
+        onSelectChannel={handleSelectActiveChannel}
         onOpenCreateModal={() => setIsChannelModalOpen(true)}
         filterChannelIds={effectiveFilterChannelIds}
         hasUnassignedSales={hasUnassignedSales}
+        isFollowingActiveChannel={isFollowingActiveChannel}
         onToggleFilterChannel={handleToggleFilterChannel}
         onSelectAllFilterChannels={handleSelectAllFilterChannels}
+        onFollowActiveChannel={handleFollowActiveChannel}
       />
 
       {/* Real-time Summary Strip */}
@@ -296,18 +372,18 @@ export function SalesView({
         aria-label={
           effectiveFilterChannelIds.length === 0
             ? 'Totaux en direct — tous les canaux'
-            : effectiveFilterChannelIds.length === 1
-              ? 'Totaux en direct du canal sélectionné'
+            : singleFilterLabel
+              ? `Totaux en direct — ${singleFilterLabel}`
               : `Totaux en direct — ${effectiveFilterChannelIds.length} canaux`
         }
         className="rounded-2xl border border-stone-200 dark:border-white/[0.08] bg-white dark:bg-[#14161b] grid grid-cols-2 sm:grid-cols-4 sm:divide-x divide-stone-200/80 dark:divide-white/[0.07]"
       >
-        <div className="px-4 py-3.5 border-b border-r sm:border-b-0 sm:border-r-0 border-stone-200/80 dark:border-white/[0.07]">
-          <p className="text-[11px] font-medium text-stone-500 dark:text-stone-400">
+        <div className="px-4 py-3.5 border-b border-r sm:border-b-0 sm:border-r-0 border-stone-200/80 dark:border-white/[0.07] min-w-0">
+          <p className="text-[11px] font-medium text-stone-500 dark:text-stone-400 truncate">
             {effectiveFilterChannelIds.length === 0
               ? 'CA total'
-              : effectiveFilterChannelIds.length === 1
-                ? 'CA canal'
+              : singleFilterLabel
+                ? `CA · ${singleFilterLabel}`
                 : `CA (${effectiveFilterChannelIds.length} canaux)`}
           </p>
           <p className="mt-1 font-mono tabular-nums text-lg font-semibold text-amber-700 dark:text-amber-400">
@@ -707,32 +783,134 @@ export function SalesView({
             </datalist>
           </div>
 
+          {/* Optional Discount */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-stone-600 dark:text-stone-400 flex items-center gap-1.5">
+                <Percent className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Remise (optionnel)</span>
+              </span>
+              {discountType !== 'none' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDiscountType('none');
+                    setDiscountValueInput('');
+                  }}
+                  className="text-[11px] font-medium text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 cursor-pointer"
+                >
+                  Retirer
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Type de remise">
+              {(
+                [
+                  {id: 'none', label: 'Aucune'},
+                  {id: 'percent', label: '%'},
+                  {id: 'amount', label: '€'},
+                ] as const
+              ).map((option) => {
+                const active = discountType === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => {
+                      setDiscountType(option.id);
+                      if (option.id === 'none') {
+                        setDiscountValueInput('');
+                      } else if (!discountValueInput) {
+                        setDiscountValueInput(option.id === 'percent' ? '10' : '5');
+                      }
+                    }}
+                    aria-pressed={active}
+                    className={`min-h-[36px] rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'border-amber-500 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                        : 'border-stone-200 dark:border-white/10 text-stone-600 dark:text-stone-400 hover:bg-stone-50 dark:hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {discountType !== 'none' && (
+              <div className="relative">
+                <input
+                  id="cart-discount-value"
+                  type="number"
+                  min={0}
+                  max={discountType === 'percent' ? 100 : undefined}
+                  step={discountType === 'percent' ? '1' : '0.5'}
+                  value={discountValueInput}
+                  onChange={(e) => setDiscountValueInput(e.target.value)}
+                  aria-label={
+                    discountType === 'percent'
+                      ? 'Pourcentage de remise'
+                      : 'Montant de remise en euros'
+                  }
+                  placeholder={discountType === 'percent' ? 'Ex. 10' : 'Ex. 5,00'}
+                  className="w-full min-h-[42px] pl-3.5 pr-10 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                />
+                <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-stone-500 dark:text-stone-400">
+                  {discountType === 'percent' ? '%' : '€'}
+                </span>
+              </div>
+            )}
+          </div>
+
           {/* Totals */}
           <div className="space-y-2 pt-2">
+            {discountSummary.discountAmount > 0 && (
+              <div className="space-y-1 pb-2 border-b border-stone-200/70 dark:border-white/[0.06] text-xs">
+                <div className="flex items-baseline justify-between text-stone-500 dark:text-stone-400">
+                  <span>Sous-total</span>
+                  <span className="font-mono tabular-nums">{formatCurrency(totals.revenue)}</span>
+                </div>
+                <div className="flex items-baseline justify-between text-amber-700 dark:text-amber-400 font-medium">
+                  <span>{discountSummary.label}</span>
+                  <span className="font-mono tabular-nums">
+                    −{formatCurrency(discountSummary.discountAmount)}
+                  </span>
+                </div>
+              </div>
+            )}
             <div className="flex items-baseline justify-between">
               <span className="text-sm text-stone-600 dark:text-stone-400">
                 Total ({totals.itemCount} article{totals.itemCount > 1 ? 's' : ''})
               </span>
               <span className="font-mono tabular-nums text-2xl font-semibold text-stone-900 dark:text-stone-50">
-                {formatCurrency(totals.revenue)}
+                {formatCurrency(discountSummary.total)}
               </span>
             </div>
             <div className="flex items-baseline justify-between text-xs">
               <span className="text-stone-500 dark:text-stone-400">Marge brute estimée</span>
               <span className="font-mono tabular-nums font-medium text-amber-700 dark:text-amber-400">
-                {formatCurrency(totals.netMargin)} ({formatPercent(totals.marginRate)})
+                {formatCurrency(discountedNetMargin)} ({formatPercent(discountedMarginRate)})
               </span>
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={cartEntries.length === 0 || submitting}
-            onClick={() => void handleRecordSale()}
-            className="w-full min-h-[48px] rounded-xl bg-amber-500 text-stone-950 text-sm font-semibold hover:bg-amber-400 disabled:bg-stone-200 disabled:text-stone-500 dark:disabled:bg-white/[0.08] dark:disabled:text-stone-400 disabled:cursor-not-allowed transition-colors cursor-pointer"
-          >
-            {submitting ? 'Enregistrement...' : 'Enregistrer la vente'}
-          </button>
+          <div className="space-y-2.5">
+            <p className="text-xs text-stone-500 dark:text-stone-400">
+              Canal enregistré sur la vente :{' '}
+              <span className="font-medium text-stone-800 dark:text-stone-200">
+                {activeChannel ? activeChannel.name : 'Aucun canal'}
+              </span>
+            </p>
+            <button
+              type="button"
+              disabled={cartEntries.length === 0 || submitting}
+              onClick={() => void handleRecordSale()}
+              className="w-full min-h-[48px] rounded-xl bg-amber-500 text-stone-950 text-sm font-semibold hover:bg-amber-400 disabled:bg-stone-200 disabled:text-stone-500 dark:disabled:bg-white/[0.08] dark:disabled:text-stone-400 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            >
+              {submitting ? 'Enregistrement...' : 'Enregistrer la vente'}
+            </button>
+          </div>
         </section>
       </div>
 
@@ -845,14 +1023,24 @@ export function SalesView({
                         </p>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => setSaleToDelete(sale)}
-                        aria-label={`Supprimer la vente du ${formatDateTime(sale.created_at)}`}
-                        className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-stone-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
-                      >
-                        <Trash2 className="h-4 w-4" aria-hidden="true" />
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setSaleToEdit(sale)}
+                          aria-label={`Modifier la vente du ${formatDateTime(sale.created_at)}`}
+                          className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-stone-400 hover:text-amber-700 dark:hover:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/10 cursor-pointer"
+                        >
+                          <Pencil className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSaleToDelete(sale)}
+                          aria-label={`Supprimer la vente du ${formatDateTime(sale.created_at)}`}
+                          className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-stone-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
                   </li>
                 );
@@ -866,6 +1054,18 @@ export function SalesView({
         open={isChannelModalOpen}
         onClose={() => setIsChannelModalOpen(false)}
         onCreate={onAddChannel}
+      />
+
+      <EditSaleModal
+        sale={saleToEdit}
+        channels={channels}
+        products={products}
+        onClose={() => setSaleToEdit(null)}
+        onSave={async (id, payload) => {
+          const updated = await onEditSale(id, payload);
+          setFeedback(`Vente du ${formatDateTime(updated.created_at)} mise à jour.`);
+          return updated;
+        }}
       />
 
       <ConfirmDialog

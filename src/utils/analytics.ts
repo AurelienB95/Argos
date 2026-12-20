@@ -1,15 +1,19 @@
 import type {
   CartEntry,
   Channel,
+  ChannelComparisonReport,
+  ChannelComparisonRow,
   ChannelLiveStats,
   ChannelType,
   DashboardStats,
+  DiscountType,
   HourlySalesPoint,
   PaymentMethod,
   PeriodFilter,
   QueuedSale,
   ReconciliationSummary,
   Sale,
+  SaleItemInput,
   SumUpDiscrepancy,
   SumUpMatchedFuzzyPair,
   SumUpTransactionRaw,
@@ -273,6 +277,164 @@ export function calculateCartTotals(entries: CartEntry[]): CartTotals {
   };
 }
 
+export function isDiscountSaleItem(
+  item: Pick<SaleItemInput, 'product_id' | 'unit_price'>
+): boolean {
+  return !item.product_id && Number.isFinite(item.unit_price) && item.unit_price < 0;
+}
+
+export interface CartDiscountResult {
+  subtotal: number;
+  discountAmount: number;
+  total: number;
+  label: string | null;
+}
+
+export function calculateCartDiscount(
+  subtotal: number,
+  discountType: DiscountType,
+  rawDiscountValue: number
+): CartDiscountResult {
+  const safeSubtotal = Math.max(0, roundCurrency(Number.isFinite(subtotal) ? subtotal : 0));
+  if (discountType === 'none' || safeSubtotal <= 0) {
+    return {subtotal: safeSubtotal, discountAmount: 0, total: safeSubtotal, label: null};
+  }
+  const safeValue = Math.max(0, Number.isFinite(rawDiscountValue) ? rawDiscountValue : 0);
+  if (safeValue <= 0) {
+    return {subtotal: safeSubtotal, discountAmount: 0, total: safeSubtotal, label: null};
+  }
+
+  let discountAmount = 0;
+  let label = '';
+  if (discountType === 'percent') {
+    const clampedPct = Math.min(100, safeValue);
+    discountAmount = roundCurrency((safeSubtotal * clampedPct) / 100);
+    const pctLabel = new Intl.NumberFormat('fr-FR', {
+      minimumFractionDigits: Number.isInteger(clampedPct) ? 0 : 1,
+      maximumFractionDigits: 1,
+    }).format(clampedPct);
+    label = `Remise (−${pctLabel} %)`;
+  } else {
+    discountAmount = roundCurrency(Math.min(safeSubtotal, safeValue));
+    label = `Remise (−${formatCurrency(discountAmount)})`;
+  }
+
+  const clampedDiscount = Math.min(safeSubtotal, Math.max(0, discountAmount));
+  if (clampedDiscount <= 0) {
+    return {subtotal: safeSubtotal, discountAmount: 0, total: safeSubtotal, label: null};
+  }
+
+  return {
+    subtotal: safeSubtotal,
+    discountAmount: clampedDiscount,
+    total: roundCurrency(Math.max(0, safeSubtotal - clampedDiscount)),
+    label,
+  };
+}
+
+export function buildDiscountSaleItem(
+  discountType: DiscountType,
+  rawDiscountValue: number,
+  subtotal: number
+): SaleItemInput | null {
+  const result = calculateCartDiscount(subtotal, discountType, rawDiscountValue);
+  if (result.discountAmount <= 0 || !result.label) return null;
+  return {
+    product_id: null,
+    product_name: result.label,
+    quantity: 1,
+    unit_price: -result.discountAmount,
+    unit_cost: 0,
+  };
+}
+
+export function distributeDiscountAcrossPositiveItems(
+  items: SaleItemInput[]
+): SaleItemInput[] {
+  const discountTotal = roundCurrency(
+    items
+      .filter((item) => isDiscountSaleItem(item))
+      .reduce((sum, item) => sum + Math.abs(item.unit_price * item.quantity), 0)
+  );
+  const positives = items.filter((item) => !isDiscountSaleItem(item));
+  if (discountTotal <= 0 || positives.length === 0) return items;
+
+  const grossTotal = roundCurrency(
+    positives.reduce((sum, item) => sum + item.unit_price * item.quantity, 0)
+  );
+  if (grossTotal <= 0) return positives;
+
+  const targetTotal = Math.max(0, roundCurrency(grossTotal - discountTotal));
+  const ratio = targetTotal / grossTotal;
+  const distributed: SaleItemInput[] = positives.map((item) => ({
+    ...item,
+    unit_price: roundCurrency(Math.max(0, item.unit_price * ratio)),
+  }));
+
+  // Adjust rounding cent difference on a single-quantity line when possible
+  const currentTotal = roundCurrency(
+    distributed.reduce((sum, item) => sum + item.unit_price * item.quantity, 0)
+  );
+  const diff = roundCurrency(targetTotal - currentTotal);
+  if (diff !== 0) {
+    const unitIdx = distributed.findIndex(
+      (item) => item.quantity === 1 && item.unit_price + diff >= 0
+    );
+    if (unitIdx >= 0) {
+      distributed[unitIdx] = {
+        ...distributed[unitIdx],
+        unit_price: roundCurrency(distributed[unitIdx].unit_price + diff),
+      };
+    }
+  }
+
+  return distributed;
+}
+
+export function computeSaleStockDeltas(
+  previousItems: Array<Pick<SaleItemInput, 'product_id' | 'quantity'>>,
+  nextItems: Array<Pick<SaleItemInput, 'product_id' | 'quantity'>>
+): Map<string, number> {
+  const deltas = new Map<string, number>();
+
+  for (const item of previousItems) {
+    if (!item.product_id) continue;
+    const qty = Number.isFinite(item.quantity) ? item.quantity : 0;
+    if (qty <= 0) continue;
+    // Removing previous item restores stock (negative delta consumed)
+    deltas.set(item.product_id, (deltas.get(item.product_id) ?? 0) - qty);
+  }
+
+  for (const item of nextItems) {
+    if (!item.product_id) continue;
+    const qty = Number.isFinite(item.quantity) ? item.quantity : 0;
+    if (qty <= 0) continue;
+    // Adding next item consumes stock (positive delta consumed)
+    deltas.set(item.product_id, (deltas.get(item.product_id) ?? 0) + qty);
+  }
+
+  for (const [productId, delta] of Array.from(deltas.entries())) {
+    if (delta === 0) deltas.delete(productId);
+  }
+
+  return deltas;
+}
+
+export function toDateTimeLocalInputValue(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function fromDateTimeLocalInputValue(value: string, fallbackIso: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return fallbackIso;
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return fallbackIso;
+  return parsed.toISOString();
+}
+
 export function filterSalesByPeriod(
   sales: Sale[],
   period: PeriodFilter,
@@ -296,6 +458,130 @@ export function filterSalesByPeriod(
     const saleMs = new Date(sale.created_at).getTime();
     return Number.isFinite(saleMs) && saleMs >= startMs;
   });
+}
+
+export function filterSalesByDateRange(
+  sales: Sale[],
+  fromDate?: string,
+  toDate?: string
+): Sale[] {
+  const fromKey = normalizeDateKey(fromDate);
+  const toKey = normalizeDateKey(toDate);
+  if (!fromKey && !toKey) return sales;
+
+  return sales.filter((sale) => {
+    const dayKey = toLocalDateKey(sale.created_at);
+    if (!dayKey) return false;
+    if (fromKey && dayKey < fromKey) return false;
+    if (toKey && dayKey > toKey) return false;
+    return true;
+  });
+}
+
+export interface ChronologicalSaleEntry {
+  sale: Sale;
+  timeLabel: string;
+  runningTotal: number;
+}
+
+export interface ChronologicalSalesDay {
+  dateKey: string;
+  label: string;
+  saleCount: number;
+  revenue: number;
+  cardTotal: number;
+  cashTotal: number;
+  margin: number;
+  entries: ChronologicalSaleEntry[];
+}
+
+export function groupSalesChronologically(
+  sales: Sale[],
+  sortOrder: 'asc' | 'desc' = 'asc'
+): ChronologicalSalesDay[] {
+  if (sales.length === 0) return [];
+
+  // Always compute running cumulative revenue in true chronological order (oldest -> newest)
+  const chronologicalAsc = [...sales].sort((a, b) => {
+    const diff = Date.parse(a.created_at) - Date.parse(b.created_at);
+    if (Number.isFinite(diff) && diff !== 0) return diff;
+    return a.id.localeCompare(b.id);
+  });
+
+  const timeFormatter = new Intl.DateTimeFormat('fr-FR', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const dayFormatter = new Intl.DateTimeFormat('fr-FR', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+
+  let cumulative = 0;
+  const entriesAsc: Array<{dateKey: string; entry: ChronologicalSaleEntry}> = [];
+
+  for (const sale of chronologicalAsc) {
+    const amount = Number.isFinite(sale.total_amount) ? sale.total_amount : 0;
+    cumulative = roundCurrency(cumulative + amount);
+    const parsed = new Date(sale.created_at);
+    const isValidDate = !Number.isNaN(parsed.getTime());
+    const dateKey = toLocalDateKey(sale.created_at) ?? 'unknown';
+    const timeLabel = isValidDate ? timeFormatter.format(parsed) : '—';
+    entriesAsc.push({
+      dateKey,
+      entry: {
+        sale,
+        timeLabel,
+        runningTotal: cumulative,
+      },
+    });
+  }
+
+  const dayMap = new Map<string, ChronologicalSalesDay>();
+  const ordered = sortOrder === 'asc' ? entriesAsc : [...entriesAsc].reverse();
+
+  for (const {dateKey, entry} of ordered) {
+    let day = dayMap.get(dateKey);
+    if (!day) {
+      let label = 'Date inconnue';
+      if (dateKey !== 'unknown') {
+        const [y, m, d] = dateKey.split('-').map(Number);
+        const localNoon = new Date(y, (m || 1) - 1, d || 1, 12, 0, 0);
+        const formatted = dayFormatter.format(localNoon);
+        label = formatted.charAt(0).toUpperCase() + formatted.slice(1);
+      }
+      day = {
+        dateKey,
+        label,
+        saleCount: 0,
+        revenue: 0,
+        cardTotal: 0,
+        cashTotal: 0,
+        margin: 0,
+        entries: [],
+      };
+      dayMap.set(dateKey, day);
+    }
+
+    const amount = Number.isFinite(entry.sale.total_amount) ? entry.sale.total_amount : 0;
+    const margin = Number.isFinite(entry.sale.net_margin)
+      ? entry.sale.net_margin
+      : amount - (Number.isFinite(entry.sale.total_cost) ? entry.sale.total_cost : 0);
+
+    day.saleCount += 1;
+    day.revenue = roundCurrency(day.revenue + amount);
+    day.margin = roundCurrency(day.margin + margin);
+    if (entry.sale.payment_method === 'CB') {
+      day.cardTotal = roundCurrency(day.cardTotal + amount);
+    } else {
+      day.cashTotal = roundCurrency(day.cashTotal + amount);
+    }
+    day.entries.push(entry);
+  }
+
+  return Array.from(dayMap.values());
 }
 
 export function computeDashboardStats(
@@ -393,6 +679,7 @@ export function computeDashboardStats(
     eventMap.set(eventLabel, existingEvent);
 
     for (const item of sale.items ?? []) {
+      if (isDiscountSaleItem(item)) continue;
       const key = item.product_id || `name:${item.product_name.toLowerCase().trim()}`;
       const existing = productMap.get(key) || {
         key,
@@ -470,6 +757,116 @@ export function computeDashboardStats(
     cashPercent,
     topProducts,
     eventBreakdown,
+  };
+}
+
+export function computeChannelComparison(
+  sales: Sale[],
+  channels: Channel[]
+): ChannelComparisonReport {
+  const rowMap = new Map<string, ChannelComparisonRow>();
+  const appliedStandFeeChannelIds = new Set<string>();
+
+  for (const sale of sales) {
+    const channel = resolveSaleChannel(sale, channels);
+    const saleRev = Number.isFinite(sale.total_amount) ? sale.total_amount : 0;
+    const saleCost = Number.isFinite(sale.total_cost) ? sale.total_cost : 0;
+    const saleGross = Number.isFinite(sale.net_margin) ? sale.net_margin : saleRev - saleCost;
+    const saleItems = (sale.items ?? []).reduce(
+      (sum, item) =>
+        isDiscountSaleItem(item)
+          ? sum
+          : sum + (Number.isFinite(item.quantity) ? item.quantity : 0),
+      0
+    );
+
+    const key = channel ? `ch:${channel.id}` : `ev:${(sale.event_name?.trim() || 'Direct').toLowerCase()}`;
+    const existing = rowMap.get(key) ?? {
+      key,
+      channelId: channel?.id ?? null,
+      name: channel?.name || sale.event_name?.trim() || 'Direct',
+      channelType: channel?.type ?? null,
+      saleCount: 0,
+      itemCount: 0,
+      revenue: 0,
+      shareOfRevenue: 0,
+      averageBasket: 0,
+      grossMargin: 0,
+      standFee: 0,
+      commission: 0,
+      deductionsTotal: 0,
+      netMargin: 0,
+      netMarginRate: 0,
+    };
+
+    if (
+      channel &&
+      channel.type === 'market' &&
+      channel.stand_fee > 0 &&
+      !appliedStandFeeChannelIds.has(channel.id)
+    ) {
+      appliedStandFeeChannelIds.add(channel.id);
+      existing.standFee = roundCurrency(channel.stand_fee);
+    }
+
+    const commission =
+      channel && channel.type === 'consignment' && channel.commission_rate > 0
+        ? roundCurrency(saleRev * (channel.commission_rate / 100))
+        : 0;
+
+    existing.saleCount += 1;
+    existing.itemCount += saleItems;
+    existing.revenue = roundCurrency(existing.revenue + saleRev);
+    existing.grossMargin = roundCurrency(existing.grossMargin + saleGross);
+    existing.commission = roundCurrency(existing.commission + commission);
+    rowMap.set(key, existing);
+  }
+
+  const totalRevenue = roundCurrency(
+    Array.from(rowMap.values()).reduce((sum, row) => sum + row.revenue, 0)
+  );
+  const totalSales = Array.from(rowMap.values()).reduce((sum, row) => sum + row.saleCount, 0);
+  const totalItems = Array.from(rowMap.values()).reduce((sum, row) => sum + row.itemCount, 0);
+  const totalGrossMargin = roundCurrency(
+    Array.from(rowMap.values()).reduce((sum, row) => sum + row.grossMargin, 0)
+  );
+  const totalStandFees = roundCurrency(
+    Array.from(rowMap.values()).reduce((sum, row) => sum + row.standFee, 0)
+  );
+  const totalCommissions = roundCurrency(
+    Array.from(rowMap.values()).reduce((sum, row) => sum + row.commission, 0)
+  );
+  const totalDeductions = roundCurrency(totalStandFees + totalCommissions);
+  const totalNetMargin = roundCurrency(totalGrossMargin - totalDeductions);
+  const overallNetMarginRate =
+    totalRevenue > 0 ? roundCurrency((totalNetMargin / totalRevenue) * 100) : 0;
+
+  const rows = Array.from(rowMap.values())
+    .map((row) => {
+      const deductionsTotal = roundCurrency(row.standFee + row.commission);
+      const netMargin = roundCurrency(row.grossMargin - deductionsTotal);
+      return {
+        ...row,
+        deductionsTotal,
+        netMargin,
+        shareOfRevenue: totalRevenue > 0 ? roundCurrency((row.revenue / totalRevenue) * 100) : 0,
+        averageBasket: row.saleCount > 0 ? roundCurrency(row.revenue / row.saleCount) : 0,
+        netMarginRate: row.revenue > 0 ? roundCurrency((netMargin / row.revenue) * 100) : 0,
+      };
+    })
+    .sort((a, b) => b.revenue - a.revenue || b.netMargin - a.netMargin);
+
+  return {
+    rows,
+    totalSales,
+    totalItems,
+    totalRevenue,
+    totalGrossMargin,
+    totalStandFees,
+    totalCommissions,
+    totalDeductions,
+    totalNetMargin,
+    overallNetMarginRate,
   };
 }
 
@@ -848,6 +1245,7 @@ export function computeMultiChannelLiveStats(
     }
 
     for (const item of sale.items ?? []) {
+      if (isDiscountSaleItem(item)) continue;
       itemCount += Number.isFinite(item.quantity) ? item.quantity : 0;
     }
   }
