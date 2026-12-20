@@ -18,6 +18,12 @@ import {
   saveSumUpDiscrepancies,
 } from '../services/storage';
 import {fetchAndReconcileSumUp} from '../services/sumup';
+import {findChannelForDate} from '../utils/analytics';
+
+export interface BulkAddMissingOptions {
+  mode: 'auto' | 'single';
+  channelId: string | null;
+}
 
 interface UseSumUpSyncOptions {
   settings: ArgosSettings;
@@ -60,6 +66,8 @@ export function useSumUpSync({
   const syncingRef = useRef(false);
   const salesRef = useRef(sales);
   salesRef.current = sales;
+  const channelsRef = useRef(channels);
+  channelsRef.current = channels;
   const ignoredRef = useRef(ignoredIds);
   ignoredRef.current = ignoredIds;
 
@@ -156,8 +164,22 @@ export function useSumUpSync({
             }
           }
 
-          persistDiscrepancies(result.discrepancies);
-          if (result.discrepancies.length > 0) {
+          // Auto-attribute missing SumUp transactions to dated markets/channels immediately
+          let autoAttributedCount = 0;
+          const enrichedDiscrepancies = result.discrepancies.map((item) => {
+            if (item.type !== 'missing_in_argos') return item;
+            const matched = findChannelForDate(item.created_at, channelsRef.current);
+            if (!matched) return item;
+            autoAttributedCount += 1;
+            return {
+              ...item,
+              channel_id: matched.id,
+              event_name: matched.name,
+            };
+          });
+
+          persistDiscrepancies(enrichedDiscrepancies);
+          if (enrichedDiscrepancies.length > 0) {
             setBannerDismissed(false);
             saveSumUpAlertDismissed(false);
           }
@@ -171,12 +193,17 @@ export function useSumUpSync({
               ? ` (${linkErrorCount} liaison${linkErrorCount > 1 ? 's' : ''} non enregistrée${linkErrorCount > 1 ? 's' : ''})`
               : '';
 
+          const autoNote =
+            autoAttributedCount > 0
+              ? ` ${autoAttributedCount} rattachée${autoAttributedCount > 1 ? 's' : ''} automatiquement par date.`
+              : '';
+
           setStatus({
             syncing: false,
             lastSyncedAt: new Date().toISOString(),
-            lastMessage: `${result.message}${linkedNote}${linkWarn}`,
+            lastMessage: `${result.message}${linkedNote}${autoNote}${linkWarn}`,
             lastKind:
-              result.discrepancies.length > 0 || result.hasMore || linkErrorCount > 0
+              enrichedDiscrepancies.length > 0 || result.hasMore || linkErrorCount > 0
                 ? 'warning'
                 : 'success',
             hasMore: result.hasMore,
@@ -258,7 +285,7 @@ export function useSumUpSync({
 
   const resolveAddAllMissing = useCallback(
     async (
-      overrideChannelId?: string | null,
+      options: BulkAddMissingOptions,
       onProgress?: (current: number, total: number) => void
     ): Promise<{added: number; failed: number; lastError: string | null}> => {
       const missingItems = discrepancies.filter(
@@ -275,8 +302,13 @@ export function useSumUpSync({
       for (let i = 0; i < missingItems.length; i += 1) {
         const item = missingItems[i];
         onProgress?.(i + 1, missingItems.length);
+        const targetChannelId =
+          options.mode === 'auto'
+            ? findChannelForDate(item.created_at, channels)?.id ?? options.channelId
+            : options.channelId;
+
         try {
-          await onAddSale(buildMissingSalePayload(item, overrideChannelId));
+          await onAddSale(buildMissingSalePayload(item, targetChannelId));
           removeDiscrepancy(item.id);
           added += 1;
         } catch (err) {
@@ -288,7 +320,7 @@ export function useSumUpSync({
 
       return {added, failed, lastError};
     },
-    [buildMissingSalePayload, discrepancies, onAddSale, removeDiscrepancy]
+    [buildMissingSalePayload, channels, discrepancies, onAddSale, removeDiscrepancy]
   );
 
   const resolveIgnoreMissing = useCallback(

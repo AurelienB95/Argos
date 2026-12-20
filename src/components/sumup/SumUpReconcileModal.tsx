@@ -12,7 +12,14 @@ import {
   X,
 } from 'lucide-react';
 import type {Channel, SumUpDiscrepancy} from '../../types';
-import {formatCurrency, formatDateTime, getChannelTypeLabel} from '../../utils/analytics';
+import type {BulkAddMissingOptions} from '../../hooks/useSumUpSync';
+import {
+  findChannelForDate,
+  formatCurrency,
+  formatDateTime,
+  getChannelTypeLabel,
+  groupDiscrepanciesByAutoChannel,
+} from '../../utils/analytics';
 
 interface SumUpReconcileModalProps {
   open: boolean;
@@ -22,7 +29,7 @@ interface SumUpReconcileModalProps {
   onClose: () => void;
   onAddMissing: (discrepancy: SumUpDiscrepancy, overrideChannelId?: string | null) => Promise<void>;
   onAddAllMissing: (
-    overrideChannelId?: string | null,
+    options: BulkAddMissingOptions,
     onProgress?: (current: number, total: number) => void
   ) => Promise<{added: number; failed: number; lastError: string | null}>;
   onIgnoreMissing: (discrepancy: SumUpDiscrepancy) => void;
@@ -50,6 +57,8 @@ export function SumUpReconcileModal({
   const [bulkNotice, setBulkNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [selectedChannelId, setSelectedChannelId] = useState<string>(activeChannelId ?? '');
+  const [fallbackChannelId, setFallbackChannelId] = useState<string>(activeChannelId ?? '');
+  const [bulkMode, setBulkMode] = useState<'auto' | 'single'>('auto');
 
   useEffect(() => {
     if (open) {
@@ -58,7 +67,17 @@ export function SumUpReconcileModal({
       setBulkProgress(null);
       setIndex(0);
       setSelectedChannelId(activeChannelId ?? '');
+      setFallbackChannelId(activeChannelId ?? '');
+      const hasAnyMatch = discrepancies.some(
+        (d) =>
+          d.type === 'missing_in_argos' &&
+          Boolean(d.sumup_transaction_id) &&
+          findChannelForDate(d.created_at, channels) !== null
+      );
+      setBulkMode(hasAnyMatch ? 'auto' : 'single');
     }
+    // Only reset modal mode/index when opened or active channel changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeChannelId, open]);
 
   // Keep index inside bounds as items are resolved one by one
@@ -68,8 +87,9 @@ export function SumUpReconcileModal({
 
   useEffect(() => {
     if (!current || current.type !== 'missing_in_argos') return;
-    setSelectedChannelId(current.channel_id ?? activeChannelId ?? '');
-  }, [activeChannelId, current]);
+    const autoMatch = findChannelForDate(current.created_at, channels);
+    setSelectedChannelId(autoMatch?.id ?? current.channel_id ?? activeChannelId ?? '');
+  }, [activeChannelId, channels, current]);
 
   useEffect(() => {
     if (!open) return;
@@ -103,6 +123,17 @@ export function SumUpReconcileModal({
     (d) => d.type === 'missing_in_argos' && Boolean(d.sumup_transaction_id)
   );
   const missingTotalAmount = missingDiscrepancies.reduce((sum, d) => sum + d.amount, 0);
+  const currentAutoMatch =
+    current?.type === 'missing_in_argos'
+      ? findChannelForDate(current.created_at, channels)
+      : null;
+  const autoSummary = groupDiscrepanciesByAutoChannel(
+    missingDiscrepancies,
+    channels,
+    fallbackChannelId || null
+  );
+  const effectiveBulkMode: 'auto' | 'single' =
+    autoSummary.matchedCount > 0 ? bulkMode : 'single';
   const bulkTargetChannelId =
     current?.type === 'missing_in_argos'
       ? selectedChannelId || null
@@ -118,7 +149,12 @@ export function SumUpReconcileModal({
     setBulkNotice(null);
     setBulkProgress({current: 1, total: missingDiscrepancies.length});
     try {
-      const result = await onAddAllMissing(bulkTargetChannelId, (currentStep, total) => {
+      const options: BulkAddMissingOptions =
+        effectiveBulkMode === 'auto'
+          ? {mode: 'auto', channelId: fallbackChannelId || null}
+          : {mode: 'single', channelId: bulkTargetChannelId};
+
+      const result = await onAddAllMissing(options, (currentStep, total) => {
         setBulkProgress({current: currentStep, total});
       });
       if (result.failed > 0) {
@@ -318,6 +354,11 @@ export function SumUpReconcileModal({
                       className="block text-xs font-medium text-stone-600 dark:text-stone-400 mb-1"
                     >
                       Rattacher au canal
+                      {currentAutoMatch && selectedChannelId === currentAutoMatch.id && (
+                        <span className="ml-1.5 text-emerald-700 dark:text-emerald-400 font-normal">
+                          · détecté par date
+                        </span>
+                      )}
                     </label>
                     <select
                       id="sumup-missing-channel"
@@ -402,7 +443,91 @@ export function SumUpReconcileModal({
 
             {/* Bulk Add Missing SumUp Discrepancies */}
             {missingDiscrepancies.length > 1 && (
-              <div className="pt-3 border-t border-stone-200/80 dark:border-white/[0.07] space-y-2">
+              <div className="pt-3 border-t border-stone-200/80 dark:border-white/[0.07] space-y-2.5">
+                {autoSummary.matchedCount > 0 && (
+                  <div
+                    role="group"
+                    aria-label="Mode d’attribution des ventes SumUp"
+                    className="grid grid-cols-2 gap-1 p-1 rounded-xl border border-stone-200 dark:border-white/[0.08] bg-stone-100/80 dark:bg-[#0d0e11]"
+                  >
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-pressed={effectiveBulkMode === 'auto'}
+                      onClick={() => setBulkMode('auto')}
+                      className={`min-h-[34px] px-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        effectiveBulkMode === 'auto'
+                          ? 'bg-white dark:bg-[#1d2028] text-stone-900 dark:text-stone-100 shadow-sm'
+                          : 'text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200'
+                      }`}
+                    >
+                      Auto par date ({autoSummary.matchedCount}/{missingDiscrepancies.length})
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-pressed={effectiveBulkMode === 'single'}
+                      onClick={() => setBulkMode('single')}
+                      className={`min-h-[34px] px-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        effectiveBulkMode === 'single'
+                          ? 'bg-white dark:bg-[#1d2028] text-stone-900 dark:text-stone-100 shadow-sm'
+                          : 'text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200'
+                      }`}
+                    >
+                      Tout sur un canal
+                    </button>
+                  </div>
+                )}
+
+                {effectiveBulkMode === 'auto' && autoSummary.matchedCount > 0 && (
+                  <div className="rounded-xl border border-stone-200/80 dark:border-white/[0.08] bg-stone-50 dark:bg-[#0d0e11] p-2.5 space-y-2">
+                    <ul className="max-h-32 overflow-y-auto divide-y divide-stone-200/60 dark:divide-white/[0.05] text-xs">
+                      {autoSummary.groups.map((group) => (
+                        <li
+                          key={group.key}
+                          className="py-1.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2"
+                        >
+                          <span className="min-w-0 truncate text-stone-800 dark:text-stone-200">
+                            {group.label}
+                            {!group.isAutoMatched && (
+                              <span className="ml-1 text-[10px] text-stone-500 dark:text-stone-400">
+                                (sans date correspondante)
+                              </span>
+                            )}
+                          </span>
+                          <span className="font-mono tabular-nums text-[11px] text-stone-600 dark:text-stone-300 shrink-0">
+                            {group.count} · {formatCurrency(group.totalAmount)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+
+                    {autoSummary.unmatchedCount > 0 && channels.length > 0 && (
+                      <div className="pt-2 border-t border-stone-200/60 dark:border-white/[0.05] flex items-center gap-2">
+                        <label
+                          htmlFor="sumup-fallback-channel"
+                          className="text-[11px] text-stone-500 dark:text-stone-400 shrink-0"
+                        >
+                          Canal par défaut
+                        </label>
+                        <select
+                          id="sumup-fallback-channel"
+                          value={fallbackChannelId}
+                          onChange={(e) => setFallbackChannelId(e.target.value)}
+                          className="flex-1 min-w-0 min-h-[32px] px-2 rounded-lg border border-stone-200 dark:border-white/10 bg-white dark:bg-[#14161b] text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50 cursor-pointer"
+                        >
+                          <option value="">Direct (aucun canal)</option>
+                          {channels.map((channel) => (
+                            <option key={channel.id} value={channel.id}>
+                              {channel.name} ({getChannelTypeLabel(channel.type)})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <button
                   type="button"
                   disabled={busy}
@@ -413,17 +538,33 @@ export function SumUpReconcileModal({
                   <span>
                     {bulkProgress
                       ? `Ajout ${bulkProgress.current} / ${bulkProgress.total}…`
-                      : `Valider les ${missingDiscrepancies.length} ventes SumUp (${formatCurrency(
-                          missingTotalAmount
-                        )})`}
+                      : effectiveBulkMode === 'auto'
+                        ? `Valider les ${missingDiscrepancies.length} ventes (auto · ${formatCurrency(
+                            missingTotalAmount
+                          )})`
+                        : `Valider les ${missingDiscrepancies.length} ventes SumUp (${formatCurrency(
+                            missingTotalAmount
+                          )})`}
                   </span>
                 </button>
                 <p className="text-[11px] text-center text-stone-500 dark:text-stone-400">
-                  Enregistre toutes les lignes SumUp en attente sur{' '}
-                  <span className="font-medium text-stone-700 dark:text-stone-300">
-                    {bulkTargetChannel ? bulkTargetChannel.name : 'Direct'}
-                  </span>
-                  .
+                  {effectiveBulkMode === 'auto' ? (
+                    <>
+                      Attribue automatiquement chaque vente selon la date du marché (
+                      <span className="font-medium text-stone-700 dark:text-stone-300">
+                        {autoSummary.matchedCount}/{missingDiscrepancies.length} détectées
+                      </span>
+                      ).
+                    </>
+                  ) : (
+                    <>
+                      Enregistre toutes les lignes SumUp en attente sur{' '}
+                      <span className="font-medium text-stone-700 dark:text-stone-300">
+                        {bulkTargetChannel ? bulkTargetChannel.name : 'Direct'}
+                      </span>
+                      .
+                    </>
+                  )}
                 </p>
               </div>
             )}

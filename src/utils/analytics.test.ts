@@ -9,9 +9,11 @@ import {
   computeReconciliation,
   filterNewSumUpTransactions,
   filterSalesByPeriod,
+  findChannelForDate,
   formatSaleItemPaymentMethod,
   generateUUID,
   getDefaultSumUpProxyUrl,
+  groupDiscrepanciesByAutoChannel,
   isLikelyNetworkError,
   isValidSupabaseUrl,
   mergeSalesWithQueue,
@@ -19,6 +21,7 @@ import {
   normalizeSaleItemPaymentMethod,
   parseSumUpAmount,
   reconcileSumUpTransactions,
+  toLocalDateKey,
   toSaleItemPaymentMethod,
 } from './analytics';
 import type {Channel, Product, QueuedSale, Sale} from '../types';
@@ -643,3 +646,159 @@ test('isLikelyNetworkError separates network drops from PostgreSQL/PostgREST err
   assert.equal(isLikelyNetworkError(fetchErr), true);
   assert.equal(isLikelyNetworkError(new Error('NetworkError when attempting to fetch')), true);
 });
+
+test('toLocalDateKey preserves pure YYYY-MM-DD and formats local calendar days', () => {
+  assert.equal(toLocalDateKey('2026-12-19'), '2026-12-19');
+  const local = new Date(2026, 11, 5, 14, 30, 0);
+  assert.equal(toLocalDateKey(local.toISOString()), '2026-12-05');
+  assert.equal(toLocalDateKey('not-a-date'), null);
+});
+
+test('findChannelForDate prefers market over consignment and shorter date range on overlap', () => {
+  const channels: Channel[] = [
+    {
+      id: 'perm-direct',
+      name: 'Boutique Atelier',
+      type: 'direct',
+      stand_fee: 0,
+      commission_rate: 0,
+      start_date: null,
+      end_date: null,
+      is_active: true,
+      created_at: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'wide-consign',
+      name: 'Pop-up Dépôt',
+      type: 'consignment',
+      stand_fee: 0,
+      commission_rate: 20,
+      start_date: '2026-12-01',
+      end_date: '2026-12-31',
+      is_active: true,
+      created_at: '2026-12-01T00:00:00Z',
+    },
+    {
+      id: 'wide-market',
+      name: 'Salon Hiver',
+      type: 'market',
+      stand_fee: 100,
+      commission_rate: 0,
+      start_date: '2026-12-10',
+      end_date: '2026-12-15',
+      is_active: true,
+      created_at: '2026-12-02T00:00:00Z',
+    },
+    {
+      id: 'one-day-market',
+      name: 'Marché Samedi',
+      type: 'market',
+      stand_fee: 30,
+      commission_rate: 0,
+      start_date: '2026-12-12',
+      end_date: null,
+      is_active: true,
+      created_at: '2026-12-03T00:00:00Z',
+    },
+    {
+      id: 'inverted-market',
+      name: 'Marché Inversé',
+      type: 'market',
+      stand_fee: 20,
+      commission_rate: 0,
+      start_date: '2026-12-22',
+      end_date: '2026-12-20',
+      is_active: true,
+      created_at: '2026-12-04T00:00:00Z',
+    },
+  ];
+
+  // Exact single-day market wins over overlapping multi-day market and month-long consignment
+  assert.equal(findChannelForDate(new Date(2026, 11, 12, 11, 0).toISOString(), channels)?.id, 'one-day-market');
+  // Multi-day market wins over month-long consignment
+  assert.equal(findChannelForDate(new Date(2026, 11, 14, 15, 0).toISOString(), channels)?.id, 'wide-market');
+  // Inverted start/end still matches
+  assert.equal(findChannelForDate(new Date(2026, 11, 21, 10, 0).toISOString(), channels)?.id, 'inverted-market');
+  // Outside all markets falls back to dated consignment
+  assert.equal(findChannelForDate(new Date(2026, 11, 5, 10, 0).toISOString(), channels)?.id, 'wide-consign');
+  // Outside all dated channels returns null (undated direct channel is ignored)
+  assert.equal(findChannelForDate(new Date(2026, 10, 15, 10, 0).toISOString(), channels), null);
+});
+
+test('groupDiscrepanciesByAutoChannel summarizes auto-matched and fallback groups', () => {
+  const channels: Channel[] = [
+    {
+      id: 'm1',
+      name: 'Marché A',
+      type: 'market',
+      stand_fee: 20,
+      commission_rate: 0,
+      start_date: '2026-12-10',
+      end_date: '2026-12-10',
+      is_active: true,
+      created_at: '2026-12-01T00:00:00Z',
+    },
+    {
+      id: 'd1',
+      name: 'Boutique Atelier',
+      type: 'direct',
+      stand_fee: 0,
+      commission_rate: 0,
+      start_date: null,
+      end_date: null,
+      is_active: true,
+      created_at: '2026-12-01T00:00:00Z',
+    },
+  ];
+
+  const summary = groupDiscrepanciesByAutoChannel(
+    [
+      {
+        id: 'missing:TX1',
+        type: 'missing_in_argos',
+        amount: 20,
+        created_at: new Date(2026, 11, 10, 11, 0).toISOString(),
+        sumup_transaction_id: 'TX1',
+        sale_id: null,
+        channel_id: null,
+        event_name: null,
+        label: 'SumUp 1',
+      },
+      {
+        id: 'missing:TX2',
+        type: 'missing_in_argos',
+        amount: 15.5,
+        created_at: new Date(2026, 11, 10, 16, 0).toISOString(),
+        sumup_transaction_id: 'TX2',
+        sale_id: null,
+        channel_id: null,
+        event_name: null,
+        label: 'SumUp 2',
+      },
+      {
+        id: 'missing:TX3',
+        type: 'missing_in_argos',
+        amount: 30,
+        created_at: new Date(2026, 11, 18, 12, 0).toISOString(),
+        sumup_transaction_id: 'TX3',
+        sale_id: null,
+        channel_id: null,
+        event_name: null,
+        label: 'SumUp 3',
+      },
+    ],
+    channels,
+    'd1'
+  );
+
+  assert.equal(summary.matchedCount, 2);
+  assert.equal(summary.unmatchedCount, 1);
+  assert.equal(summary.totalAmount, 65.5);
+  assert.equal(summary.groups.length, 2);
+  assert.equal(summary.groups[0].label, 'Marché A');
+  assert.equal(summary.groups[0].isAutoMatched, true);
+  assert.equal(summary.groups[0].totalAmount, 35.5);
+  assert.equal(summary.groups[1].label, 'Boutique Atelier');
+  assert.equal(summary.groups[1].isAutoMatched, false);
+});
+

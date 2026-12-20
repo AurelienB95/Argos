@@ -442,7 +442,6 @@ export async function createSale(
   const saleInsert: Record<string, unknown> = {
     total_amount: totalAmount,
     total_cost: totalCost,
-    net_margin: netMargin,
     payment_method: payload.payment_method,
     channel_id: payload.channel_id || null,
     event_name: payload.event_name?.trim() || null,
@@ -698,7 +697,7 @@ create table if not exists public.sales (
   id uuid primary key default gen_random_uuid(),
   total_amount numeric(10,2) not null default 0,
   total_cost numeric(10,2) not null default 0,
-  net_margin numeric(10,2) not null default 0,
+  net_margin numeric(10,2) generated always as (total_amount - total_cost) stored,
   payment_method text not null check (payment_method in ('CB', 'Espèces')),
   channel_id uuid references public.channels(id) on delete set null,
   event_name text,

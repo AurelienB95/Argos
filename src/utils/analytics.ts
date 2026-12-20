@@ -89,6 +89,143 @@ export function formatChannelDateRange(channel: Pick<Channel, 'start_date' | 'en
   return formatDateShort((channel.start_date || channel.end_date) as string);
 }
 
+function normalizeDateKey(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  return match ? match[1] : null;
+}
+
+export function toLocalDateKey(iso: string): string | null {
+  const trimmed = iso?.trim();
+  if (!trimmed) return null;
+  // Pure YYYY-MM-DD strings stay untouched to avoid UTC shift
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const date = new Date(trimmed);
+  if (Number.isNaN(date.getTime())) return null;
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function getDateSpanDays(startKey: string, endKey: string): number {
+  const startMs = Date.parse(`${startKey}T00:00:00Z`);
+  const endMs = Date.parse(`${endKey}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return Number.MAX_SAFE_INTEGER;
+  return Math.max(0, Math.round(Math.abs(endMs - startMs) / 86_400_000));
+}
+
+export function findChannelForDate(isoDate: string, channels: Channel[]): Channel | null {
+  const txDay = toLocalDateKey(isoDate);
+  if (!txDay || channels.length === 0) return null;
+
+  const candidates: Array<{channel: Channel; spanDays: number}> = [];
+
+  for (const channel of channels) {
+    const startRaw = normalizeDateKey(channel.start_date);
+    const endRaw = normalizeDateKey(channel.end_date);
+    if (!startRaw && !endRaw) continue;
+
+    const boundA = startRaw ?? endRaw!;
+    const boundB = endRaw ?? startRaw!;
+    const minDay = boundA <= boundB ? boundA : boundB;
+    const maxDay = boundA <= boundB ? boundB : boundA;
+
+    if (txDay >= minDay && txDay <= maxDay) {
+      candidates.push({channel, spanDays: getDateSpanDays(minDay, maxDay)});
+    }
+  }
+
+  if (candidates.length === 0) return null;
+
+  // Prefer markets over other dated channels, then shortest (most specific) date span, then active, then newest
+  candidates.sort((a, b) => {
+    const aMarket = a.channel.type === 'market' ? 0 : 1;
+    const bMarket = b.channel.type === 'market' ? 0 : 1;
+    if (aMarket !== bMarket) return aMarket - bMarket;
+    if (a.spanDays !== b.spanDays) return a.spanDays - b.spanDays;
+    const aActive = a.channel.is_active ? 0 : 1;
+    const bActive = b.channel.is_active ? 0 : 1;
+    if (aActive !== bActive) return aActive - bActive;
+    return (
+      new Date(b.channel.created_at).getTime() - new Date(a.channel.created_at).getTime()
+    );
+  });
+
+  return candidates[0].channel;
+}
+
+export interface AutoChannelGroup {
+  key: string;
+  channel: Channel | null;
+  label: string;
+  count: number;
+  totalAmount: number;
+  isAutoMatched: boolean;
+}
+
+export interface AutoChannelAttributionSummary {
+  groups: AutoChannelGroup[];
+  matchedCount: number;
+  unmatchedCount: number;
+  totalAmount: number;
+}
+
+export function groupDiscrepanciesByAutoChannel(
+  discrepancies: SumUpDiscrepancy[],
+  channels: Channel[],
+  fallbackChannelId: string | null = null
+): AutoChannelAttributionSummary {
+  const fallbackChannel = fallbackChannelId
+    ? channels.find((c) => c.id === fallbackChannelId) ?? null
+    : null;
+
+  const groupMap = new Map<string, AutoChannelGroup>();
+  let matchedCount = 0;
+  let unmatchedCount = 0;
+  let totalAmount = 0;
+
+  for (const item of discrepancies) {
+    if (item.type !== 'missing_in_argos' || !item.sumup_transaction_id) continue;
+
+    const autoChannel = findChannelForDate(item.created_at, channels);
+    const resolved = autoChannel ?? fallbackChannel;
+    const isAutoMatched = autoChannel !== null;
+
+    if (isAutoMatched) matchedCount += 1;
+    else unmatchedCount += 1;
+
+    const amount = Number.isFinite(item.amount) ? item.amount : 0;
+    totalAmount += amount;
+
+    const key = resolved ? `${resolved.id}:${isAutoMatched ? 'auto' : 'fallback'}` : 'direct:fallback';
+    const existing = groupMap.get(key) ?? {
+      key,
+      channel: resolved,
+      label: resolved ? resolved.name : 'Direct (aucun canal)',
+      count: 0,
+      totalAmount: 0,
+      isAutoMatched,
+    };
+    existing.count += 1;
+    existing.totalAmount = roundCurrency(existing.totalAmount + amount);
+    groupMap.set(key, existing);
+  }
+
+  const groups = Array.from(groupMap.values()).sort((a, b) => {
+    if (a.isAutoMatched !== b.isAutoMatched) return a.isAutoMatched ? -1 : 1;
+    return b.count - a.count || b.totalAmount - a.totalAmount;
+  });
+
+  return {
+    groups,
+    matchedCount,
+    unmatchedCount,
+    totalAmount: roundCurrency(totalAmount),
+  };
+}
+
 export interface UnitMargin {
   amount: number;
   rate: number;
