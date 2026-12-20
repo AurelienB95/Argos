@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import type {ArgosSettings, ThemeMode} from '../../types';
 import type {DataSourceMode} from '../../hooks/useArgosData';
-import {SUPABASE_SCHEMA_SQL, testSupabaseConnection} from '../../services/supabase';
+import {SUPABASE_SCHEMA_SQL, getSupabaseClient, testSupabaseConnection} from '../../services/supabase';
 import {getDefaultSumUpProxyUrl} from '../../utils/analytics';
 import {PWAInstallButton} from '../layout/PWAInstallButton';
 
@@ -45,10 +45,58 @@ export function SettingsView({
   const [copiedSql, setCopiedSql] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetDone, setResetDone] = useState(false);
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState(false);
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
+  const [manualSyncing, setManualSyncing] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<{ok: boolean; text: string} | null>(null);
 
   useEffect(() => {
     setDraft(settings);
   }, [settings]);
+
+  useEffect(() => {
+    if (mode !== 'supabase') return;
+    const sb = getSupabaseClient(settings);
+    if (!sb) return;
+    sb.from('app_settings').select('sumup_auto_sync_enabled, sumup_last_sync_at').eq('id', 1).maybeSingle().then(({data}) => {
+      if (data) {
+        setAutoSyncEnabled(Boolean(data.sumup_auto_sync_enabled));
+        setLastSyncAt(data.sumup_last_sync_at ?? null);
+      }
+    });
+  }, [mode, settings]);
+
+  async function handleToggleAutoSync() {
+    const sb = getSupabaseClient(draft);
+    if (!sb) return;
+    const next = !autoSyncEnabled;
+    setAutoSyncEnabled(next);
+    setSyncMsg(null);
+    const {error} = await sb.from('app_settings').update({sumup_auto_sync_enabled: next}).eq('id', 1);
+    if (error) {
+      setAutoSyncEnabled(!next);
+      setSyncMsg({ok: false, text: error.message});
+    } else {
+      setSyncMsg({ok: true, text: next ? 'Synchro auto (22h) activée.' : 'Synchro auto désactivée.'});
+    }
+  }
+
+  async function handleManualSync() {
+    const sb = getSupabaseClient(draft);
+    if (!sb) return;
+    setManualSyncing(true);
+    setSyncMsg(null);
+    try {
+      const {data, error} = await sb.functions.invoke('sumup-nightly-sync', {body: {force: true}});
+      if (error) throw error;
+      setSyncMsg({ok: true, text: data?.message || 'Synchro manuelle terminée.'});
+      setLastSyncAt(new Date().toISOString());
+    } catch (err) {
+      setSyncMsg({ok: false, text: err instanceof Error ? err.message : 'Erreur synchro.'});
+    } finally {
+      setManualSyncing(false);
+    }
+  }
 
   function handleSave(event: FormEvent) {
     event.preventDefault();
