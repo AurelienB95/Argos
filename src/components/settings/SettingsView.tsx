@@ -396,6 +396,17 @@ export function SettingsView({
               </div>
             </div>
           </div>
+          {mode === 'supabase' && (
+            <div className="pt-4 border-t border-stone-200 dark:border-white/10 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-medium">Synchro auto SumUp (22h)</span>
+                <button type="button" onClick={() => void handleToggleAutoSync()} className="px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer">{autoSyncEnabled ? 'Activée' : 'Désactivée'}</button>
+              </div>
+              <p className="text-xs text-stone-500">{lastSyncAt ? 'Dernière : ' + new Date(lastSyncAt).toLocaleString('fr-FR') : 'Désactivée par défaut'}</p>
+              <button type="button" disabled={manualSyncing} onClick={() => void handleManualSync()} className="px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer">{manualSyncing ? 'Synchro...' : 'Synchroniser maintenant (manuel)'}</button>
+              {syncMsg && <p className="text-xs text-amber-500">{syncMsg.text}</p>}
+            </div>
+          )}
         </section>
 
         {/* Save Action Bar */}
