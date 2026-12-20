@@ -35,6 +35,7 @@ export default function App() {
     isSyncingQueue,
     queueError,
     syncOfflineQueue,
+    clearOfflineQueue,
     channels,
     activeChannelId,
     setActiveChannelId,
@@ -198,6 +199,7 @@ export default function App() {
         isSyncingQueue={isSyncingQueue}
         queueError={queueError}
         onSyncQueue={() => void syncOfflineQueue()}
+        onClearQueue={clearOfflineQueue}
       />
     </>
   );

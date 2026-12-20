@@ -64,6 +64,7 @@ export function useArgosData(settings: ArgosSettings) {
   const [isSyncingQueue, setIsSyncingQueue] = useState(false);
   const [queueError, setQueueError] = useState<string | null>(null);
   const syncingRef = useRef(false);
+  const queueEpochRef = useRef(0);
   const [channels, setChannels] = useState<Channel[]>(() =>
     usingSupabase ? [] : loadLocalChannels()
   );
@@ -129,6 +130,7 @@ export function useArgosData(settings: ArgosSettings) {
     const client = getSupabaseClient(settings);
     if (!client) return;
 
+    const epoch = queueEpochRef.current;
     syncingRef.current = true;
     setIsSyncingQueue(true);
     setQueueError(null);
@@ -139,6 +141,9 @@ export function useArgosData(settings: ArgosSettings) {
 
     try {
       for (const item of currentQueue) {
+        if (epoch !== queueEpochRef.current) {
+          break;
+        }
         try {
           const synced = await sbCreateSale(client, {...item.payload, id: item.id}, products);
           syncedSales.push(synced);
@@ -153,9 +158,11 @@ export function useArgosData(settings: ArgosSettings) {
         }
       }
 
-      saveOfflineQueue(remaining);
-      setOfflineQueue(remaining);
-      setQueueError(lastFailureMessage);
+      if (epoch === queueEpochRef.current) {
+        saveOfflineQueue(remaining);
+        setOfflineQueue(remaining);
+        setQueueError(lastFailureMessage);
+      }
 
       if (syncedSales.length > 0) {
         setSales((prev) => {
@@ -173,6 +180,35 @@ export function useArgosData(settings: ArgosSettings) {
       setIsSyncingQueue(false);
     }
   }, [products, settings, usingSupabase]);
+
+  const clearOfflineQueue = useCallback(() => {
+    const currentQueue = loadOfflineQueue();
+    queueEpochRef.current += 1;
+    saveOfflineQueue([]);
+    setOfflineQueue([]);
+    setQueueError(null);
+
+    if (currentQueue.length > 0 && usingSupabase) {
+      const restoreByProductId = new Map<string, number>();
+      for (const queued of currentQueue) {
+        for (const item of queued.sale.items) {
+          if (!item.product_id) continue;
+          restoreByProductId.set(
+            item.product_id,
+            (restoreByProductId.get(item.product_id) ?? 0) + item.quantity
+          );
+        }
+      }
+      if (restoreByProductId.size > 0) {
+        setProducts((prev) =>
+          prev.map((product) => {
+            const delta = restoreByProductId.get(product.id);
+            return delta ? {...product, stock: product.stock + delta} : product;
+          })
+        );
+      }
+    }
+  }, [usingSupabase]);
 
   // Auto-replay queued sales when the browser comes back online
   useEffect(() => {
@@ -673,6 +709,7 @@ export function useArgosData(settings: ArgosSettings) {
     isSyncingQueue,
     queueError,
     syncOfflineQueue,
+    clearOfflineQueue,
     clearQueueError: useCallback(() => setQueueError(null), []),
     channels,
     activeChannelId,
