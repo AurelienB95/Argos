@@ -49,6 +49,27 @@ export interface Product {
 
 export type ProductInput = Omit<Product, 'id' | 'created_at'>;
 
+export interface ChannelProduct {
+  id: string;
+  channel_id: string;
+  product_id: string;
+  is_listed: boolean;
+  override_price: number | null;
+  allocated_stock: number;
+  last_restocked_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ChannelProductInput = {
+  channel_id: string;
+  product_id: string;
+  is_listed?: boolean;
+  override_price?: number | null;
+  allocated_stock?: number;
+  last_restocked_at?: string | null;
+};
+
 export interface SyncLog {
   id: string;
   source: string;
