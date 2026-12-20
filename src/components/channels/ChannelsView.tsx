@@ -1,4 +1,4 @@
-import {useMemo, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 import {
   Calendar,
   Check,
@@ -14,6 +14,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type {ArgosSettings, Channel, ChannelInput, ChannelType, Product, Sale} from '../../types';
+import type {DataSourceMode} from '../../hooks/useArgosData';
 import {
   formatChannelDateRange,
   formatCurrency,
@@ -33,7 +34,7 @@ interface ChannelsViewProps {
   loading: boolean;
   products?: Product[];
   settings?: ArgosSettings;
-  mode?: 'supabase' | 'demo';
+  mode?: DataSourceMode;
   onSelectActiveChannel: (channelId: string) => void;
   onAddChannel: (input: ChannelInput) => Promise<Channel>;
   onEditChannel: (id: string, input: Partial<ChannelInput>) => Promise<Channel>;
@@ -63,7 +64,7 @@ export function ChannelsView({
   loading,
   products = [],
   settings,
-  mode = 'demo',
+  mode = 'local',
   onSelectActiveChannel,
   onAddChannel,
   onEditChannel,
@@ -75,13 +76,32 @@ export function ChannelsView({
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
-  const [selectedProductsChannel, setSelectedProductsChannel] = useState<Channel | null>(null);
+  const [selectedProductsChannelId, setSelectedProductsChannelId] = useState<string | null>(null);
   const [deletingChannel, setDeletingChannel] = useState<Channel | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
   const [feedback, setFeedback] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const selectedProductsChannel = useMemo(
+    () =>
+      selectedProductsChannelId
+        ? channels.find((channel) => channel.id === selectedProductsChannelId) ?? null
+        : null,
+    [channels, selectedProductsChannelId]
+  );
+
+  useEffect(() => {
+    if (!selectedProductsChannel) return;
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSelectedProductsChannelId(null);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [selectedProductsChannel]);
 
   const statsByChannelId = useMemo(() => {
     const map = new Map<string, {saleCount: number; revenue: number}>();
@@ -441,9 +461,14 @@ export function ChannelsView({
                             )}
                             <button
                               type="button"
-                              onClick={() => setSelectedProductsChannel((prev) => (prev?.id === channel.id ? null : channel))}
+                              onClick={() => setSelectedProductsChannelId(channel.id)}
+                              aria-label={`Gérer les articles de « ${channel.name} »`}
                               title="Gérer les articles, tarifs et stocks"
-                              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg text-stone-500 hover:text-indigo-500 hover:bg-stone-100 dark:hover:bg-white/[0.06] cursor-pointer"
+                              className={`min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg cursor-pointer transition-colors ${
+                                selectedProductsChannelId === channel.id
+                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                                  : 'text-stone-500 hover:text-amber-700 dark:text-stone-400 dark:hover:text-amber-400 hover:bg-stone-100 dark:hover:bg-white/[0.06]'
+                              }`}
                             >
                               <Package className="h-4 w-4" aria-hidden="true" />
                             </button>
@@ -556,8 +581,13 @@ export function ChannelsView({
                       )}
                       <button
                         type="button"
-                        onClick={() => setSelectedProductsChannel((prev) => (prev?.id === channel.id ? null : channel))}
-                        className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg border border-stone-200 dark:border-white/10 text-xs font-medium text-indigo-600 dark:text-indigo-300 cursor-pointer"
+                        onClick={() => setSelectedProductsChannelId(channel.id)}
+                        aria-label={`Gérer les articles de « ${channel.name} »`}
+                        className={`inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                          selectedProductsChannelId === channel.id
+                            ? 'border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                            : 'border-stone-200 dark:border-white/10 text-stone-700 dark:text-stone-200'
+                        }`}
                       >
                         <Package className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Articles</span>
@@ -588,12 +618,27 @@ export function ChannelsView({
       </section>
 
       {selectedProductsChannel && settings && (
-        <ChannelProductsPanel
-          channel={selectedProductsChannel}
-          products={products}
-          settings={settings}
-          mode={mode}
-        />
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="channel-products-modal-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setSelectedProductsChannelId(null);
+            }
+          }}
+        >
+          <div className="w-full sm:max-w-2xl rounded-t-3xl sm:rounded-2xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#14161b] p-5 sm:p-6 max-h-[90vh] overflow-y-auto">
+            <ChannelProductsPanel
+              channel={selectedProductsChannel}
+              products={products}
+              settings={settings}
+              mode={mode}
+              onClose={() => setSelectedProductsChannelId(null)}
+            />
+          </div>
+        </div>
       )}
 
       <ChannelModal
