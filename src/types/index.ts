@@ -6,7 +6,7 @@ export type PeriodFilter = 'today' | '7d' | 'month' | 'all';
 
 export type ThemeMode = 'dark' | 'light';
 
-export type ChannelType = 'market' | 'consignment' | 'direct';
+export type ChannelType = 'market' | 'consignment' | 'direct' | 'online';
 
 export type SalesViewMode = 'cards' | 'list';
 
@@ -42,11 +42,24 @@ export interface Product {
   cost_price: number;
   sale_price: number;
   stock: number;
+  sumup_sku?: string | null;
   is_active: boolean;
   created_at: string;
 }
 
 export type ProductInput = Omit<Product, 'id' | 'created_at'>;
+
+export interface SyncLog {
+  id: string;
+  source: string;
+  status: 'ok' | 'warning' | 'error';
+  fetched_count: number;
+  inserted_count: number;
+  matched_count: number;
+  unmatched_count: number;
+  message: string | null;
+  ran_at: string;
+}
 
 export interface SaleItem {
   id: string;
