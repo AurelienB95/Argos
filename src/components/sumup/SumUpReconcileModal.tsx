@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Banknote,
   Check,
+  CheckCheck,
   ChevronLeft,
   ChevronRight,
   Plus,
@@ -20,6 +21,10 @@ interface SumUpReconcileModalProps {
   activeChannelId: string | null;
   onClose: () => void;
   onAddMissing: (discrepancy: SumUpDiscrepancy, overrideChannelId?: string | null) => Promise<void>;
+  onAddAllMissing: (
+    overrideChannelId?: string | null,
+    onProgress?: (current: number, total: number) => void
+  ) => Promise<{added: number; failed: number; lastError: string | null}>;
   onIgnoreMissing: (discrepancy: SumUpDiscrepancy) => void;
   onDeleteExtra: (discrepancy: SumUpDiscrepancy) => Promise<void>;
   onSwitchToCash: (discrepancy: SumUpDiscrepancy) => Promise<void>;
@@ -33,6 +38,7 @@ export function SumUpReconcileModal({
   activeChannelId,
   onClose,
   onAddMissing,
+  onAddAllMissing,
   onIgnoreMissing,
   onDeleteExtra,
   onSwitchToCash,
@@ -40,12 +46,16 @@ export function SumUpReconcileModal({
 }: SumUpReconcileModalProps) {
   const [index, setIndex] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<{current: number; total: number} | null>(null);
+  const [bulkNotice, setBulkNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [selectedChannelId, setSelectedChannelId] = useState<string>(activeChannelId ?? '');
 
   useEffect(() => {
     if (open) {
       setActionError(null);
+      setBulkNotice(null);
+      setBulkProgress(null);
       setIndex(0);
       setSelectedChannelId(activeChannelId ?? '');
     }
@@ -77,6 +87,7 @@ export function SumUpReconcileModal({
   async function runAction(action: () => Promise<void> | void) {
     setBusy(true);
     setActionError(null);
+    setBulkNotice(null);
     try {
       await action();
     } catch (err) {
@@ -84,6 +95,51 @@ export function SumUpReconcileModal({
         err instanceof Error ? err.message : 'Impossible de traiter cet écart.'
       );
     } finally {
+      setBusy(false);
+    }
+  }
+
+  const missingDiscrepancies = discrepancies.filter(
+    (d) => d.type === 'missing_in_argos' && Boolean(d.sumup_transaction_id)
+  );
+  const missingTotalAmount = missingDiscrepancies.reduce((sum, d) => sum + d.amount, 0);
+  const bulkTargetChannelId =
+    current?.type === 'missing_in_argos'
+      ? selectedChannelId || null
+      : activeChannelId ?? null;
+  const bulkTargetChannel = bulkTargetChannelId
+    ? channels.find((c) => c.id === bulkTargetChannelId) ?? null
+    : null;
+
+  async function runAddAllMissing() {
+    if (missingDiscrepancies.length === 0) return;
+    setBusy(true);
+    setActionError(null);
+    setBulkNotice(null);
+    setBulkProgress({current: 1, total: missingDiscrepancies.length});
+    try {
+      const result = await onAddAllMissing(bulkTargetChannelId, (currentStep, total) => {
+        setBulkProgress({current: currentStep, total});
+      });
+      if (result.failed > 0) {
+        setActionError(
+          `${result.added} ajoutée(s), ${result.failed} échec(s) : ${
+            result.lastError ?? 'erreur inconnue'
+          }`
+        );
+      } else if (result.added > 0) {
+        setBulkNotice(
+          `${result.added} vente${result.added > 1 ? 's' : ''} SumUp enregistrée${
+            result.added > 1 ? 's' : ''
+          }.`
+        );
+      }
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Impossible de valider les écarts SumUp.'
+      );
+    } finally {
+      setBulkProgress(null);
       setBusy(false);
     }
   }
@@ -150,6 +206,15 @@ export function SumUpReconcileModal({
             className="rounded-xl border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-500/10 px-3.5 py-2.5 text-xs text-red-800 dark:text-red-200"
           >
             {actionError}
+          </div>
+        )}
+
+        {bulkNotice && !actionError && (
+          <div
+            role="status"
+            className="rounded-xl border border-emerald-300 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-200"
+          >
+            {bulkNotice}
           </div>
         )}
 
@@ -332,6 +397,34 @@ export function SumUpReconcileModal({
                     <span>Supprimer la vente</span>
                   </button>
                 </div>
+              </div>
+            )}
+
+            {/* Bulk Add Missing SumUp Discrepancies */}
+            {missingDiscrepancies.length > 1 && (
+              <div className="pt-3 border-t border-stone-200/80 dark:border-white/[0.07] space-y-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void runAddAllMissing()}
+                  className="w-full min-h-[44px] px-4 inline-flex items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-sm font-semibold hover:bg-amber-500/20 disabled:opacity-60 cursor-pointer"
+                >
+                  <CheckCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {bulkProgress
+                      ? `Ajout ${bulkProgress.current} / ${bulkProgress.total}…`
+                      : `Valider les ${missingDiscrepancies.length} ventes SumUp (${formatCurrency(
+                          missingTotalAmount
+                        )})`}
+                  </span>
+                </button>
+                <p className="text-[11px] text-center text-stone-500 dark:text-stone-400">
+                  Enregistre toutes les lignes SumUp en attente sur{' '}
+                  <span className="font-medium text-stone-700 dark:text-stone-300">
+                    {bulkTargetChannel ? bulkTargetChannel.name : 'Direct'}
+                  </span>
+                  .
+                </p>
               </div>
             )}
 

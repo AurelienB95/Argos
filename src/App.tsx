@@ -32,6 +32,7 @@ export default function App() {
     sales,
     pendingCount,
     isSyncingQueue,
+    queueError,
     syncOfflineQueue,
     channels,
     activeChannelId,
@@ -53,6 +54,7 @@ export default function App() {
   const sumup = useSumUpSync({
     settings,
     sales,
+    channels,
     activeChannelId,
     onAddSale: addSale,
     onDeleteSale: removeSale,
@@ -168,6 +170,7 @@ export default function App() {
         activeChannelId={activeChannelId}
         onClose={sumup.closeReview}
         onAddMissing={sumup.resolveAddMissing}
+        onAddAllMissing={sumup.resolveAddAllMissing}
         onIgnoreMissing={sumup.resolveIgnoreMissing}
         onDeleteExtra={sumup.resolveDeleteExtra}
         onSwitchToCash={sumup.resolveSwitchToCash}
@@ -177,6 +180,7 @@ export default function App() {
       <OfflineBanner
         pendingCount={pendingCount}
         isSyncingQueue={isSyncingQueue}
+        queueError={queueError}
         onSyncQueue={() => void syncOfflineQueue()}
       />
     </>

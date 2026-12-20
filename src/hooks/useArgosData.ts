@@ -44,6 +44,7 @@ import {
 } from '../services/supabase';
 import {
   generateUUID,
+  isLikelyNetworkError,
   mergeSalesWithQueue,
   roundCurrency,
   toSaleItemPaymentMethod,
@@ -61,6 +62,7 @@ export function useArgosData(settings: ArgosSettings) {
   const [sales, setSales] = useState<Sale[]>(() => (usingSupabase ? [] : loadLocalSales()));
   const [offlineQueue, setOfflineQueue] = useState<QueuedSale[]>(() => loadOfflineQueue());
   const [isSyncingQueue, setIsSyncingQueue] = useState(false);
+  const [queueError, setQueueError] = useState<string | null>(null);
   const syncingRef = useRef(false);
   const [channels, setChannels] = useState<Channel[]>(() =>
     usingSupabase ? [] : loadLocalChannels()
@@ -129,9 +131,11 @@ export function useArgosData(settings: ArgosSettings) {
 
     syncingRef.current = true;
     setIsSyncingQueue(true);
+    setQueueError(null);
 
     const remaining: QueuedSale[] = [];
     const syncedSales: Sale[] = [];
+    let lastFailureMessage: string | null = null;
 
     try {
       for (const item of currentQueue) {
@@ -139,16 +143,19 @@ export function useArgosData(settings: ArgosSettings) {
           const synced = await sbCreateSale(client, {...item.payload, id: item.id}, products);
           syncedSales.push(synced);
         } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Erreur de synchronisation';
+          lastFailureMessage = msg;
           remaining.push({
             ...item,
             attempts: item.attempts + 1,
-            lastError: err instanceof Error ? err.message : 'Erreur de synchronisation',
+            lastError: msg,
           });
         }
       }
 
       saveOfflineQueue(remaining);
       setOfflineQueue(remaining);
+      setQueueError(lastFailureMessage);
 
       if (syncedSales.length > 0) {
         setSales((prev) => {
@@ -492,8 +499,11 @@ export function useArgosData(settings: ArgosSettings) {
         decrementLocalStock(false);
         return created;
       } catch (err) {
-        const reason = err instanceof Error ? err.message : 'Erreur réseau Supabase';
-        return enqueuePending(reason);
+        if (isLikelyNetworkError(err)) {
+          const reason = err instanceof Error ? err.message : 'Erreur réseau Supabase';
+          return enqueuePending(reason);
+        }
+        throw err;
       }
     },
     [products, settings, usingSupabase]
@@ -647,7 +657,9 @@ export function useArgosData(settings: ArgosSettings) {
     sales: mergedSales,
     pendingCount: offlineQueue.length,
     isSyncingQueue,
+    queueError,
     syncOfflineQueue,
+    clearQueueError: useCallback(() => setQueueError(null), []),
     channels,
     activeChannelId,
     activeChannel,

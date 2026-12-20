@@ -22,6 +22,23 @@ import {
 let cachedClient: SupabaseClient | null = null;
 let cachedSignature = '';
 
+export class SupabaseOperationError extends Error {
+  code?: string;
+  details?: string | null;
+  hint?: string | null;
+
+  constructor(
+    message: string,
+    meta?: {code?: string; details?: string | null; hint?: string | null}
+  ) {
+    super(message);
+    this.name = 'SupabaseOperationError';
+    this.code = meta?.code;
+    this.details = meta?.details ?? null;
+    this.hint = meta?.hint ?? null;
+  }
+}
+
 export function isSupabaseConfigured(settings: ArgosSettings): boolean {
   return isValidSupabaseUrl(settings.supabaseUrl) && settings.supabaseKey.trim().length > 10;
 }
@@ -459,30 +476,44 @@ export async function createSale(
     saleError = retry.error;
   }
 
-  // Idempotent replay: if the client UUID already exists in Supabase (PK violation 23505), return existing sale
-  if (saleError && saleError.code === '23505' && payload.id) {
-    const existing = await client
-      .from('sales')
-      .select(
-        'id, total_amount, total_cost, net_margin, payment_method, channel_id, event_name, sumup_transaction_id, created_at, sale_items (id, sale_id, product_id, product_name, quantity, unit_price, unit_cost, payment_method)'
-      )
-      .eq('id', payload.id)
-      .maybeSingle();
+  // Idempotent replay: if the client UUID OR sumup_transaction_id already exists in Supabase (23505), return existing sale
+  if (saleError && saleError.code === '23505') {
+    const existingById = payload.id
+      ? await client
+          .from('sales')
+          .select(
+            'id, total_amount, total_cost, net_margin, payment_method, channel_id, event_name, sumup_transaction_id, created_at, sale_items (id, sale_id, product_id, product_name, quantity, unit_price, unit_cost, payment_method)'
+          )
+          .eq('id', payload.id)
+          .maybeSingle()
+      : null;
 
-    if (existing.data) {
-      const rawItems = Array.isArray(existing.data.sale_items) ? existing.data.sale_items : [];
+    const existingBySumUp =
+      !existingById?.data && payload.sumup_transaction_id?.trim()
+        ? await client
+            .from('sales')
+            .select(
+              'id, total_amount, total_cost, net_margin, payment_method, channel_id, event_name, sumup_transaction_id, created_at, sale_items (id, sale_id, product_id, product_name, quantity, unit_price, unit_cost, payment_method)'
+            )
+            .eq('sumup_transaction_id', payload.sumup_transaction_id.trim())
+            .maybeSingle()
+        : null;
+
+    const existingRow = existingById?.data ?? existingBySumUp?.data ?? null;
+    if (existingRow) {
+      const rawItems = Array.isArray(existingRow.sale_items) ? existingRow.sale_items : [];
       return {
-        id: String(existing.data.id),
-        total_amount: Number(existing.data.total_amount ?? totalAmount),
-        total_cost: Number(existing.data.total_cost ?? totalCost),
-        net_margin: Number(existing.data.net_margin ?? netMargin),
-        payment_method: normalizePaymentMethod(existing.data.payment_method),
-        channel_id: existing.data.channel_id ? String(existing.data.channel_id) : null,
-        event_name: existing.data.event_name ? String(existing.data.event_name) : null,
-        sumup_transaction_id: existing.data.sumup_transaction_id
-          ? String(existing.data.sumup_transaction_id)
+        id: String(existingRow.id),
+        total_amount: Number(existingRow.total_amount ?? totalAmount),
+        total_cost: Number(existingRow.total_cost ?? totalCost),
+        net_margin: Number(existingRow.net_margin ?? netMargin),
+        payment_method: normalizePaymentMethod(existingRow.payment_method),
+        channel_id: existingRow.channel_id ? String(existingRow.channel_id) : null,
+        event_name: existingRow.event_name ? String(existingRow.event_name) : null,
+        sumup_transaction_id: existingRow.sumup_transaction_id
+          ? String(existingRow.sumup_transaction_id)
           : null,
-        created_at: String(existing.data.created_at ?? new Date().toISOString()),
+        created_at: String(existingRow.created_at ?? new Date().toISOString()),
         items: rawItems.map((item) => ({
           id: String(item.id),
           sale_id: String(item.sale_id),
@@ -498,7 +529,14 @@ export async function createSale(
   }
 
   if (saleError || !saleRow) {
-    throw new Error(`Enregistrement de la vente impossible : ${saleError?.message ?? 'Réponse vide'}`);
+    throw new SupabaseOperationError(
+      `Enregistrement de la vente impossible : ${saleError?.message ?? 'Réponse vide'}`,
+      {
+        code: saleError?.code,
+        details: saleError?.details,
+        hint: saleError?.hint,
+      }
+    );
   }
 
   const saleId = String(saleRow.id);
@@ -524,7 +562,14 @@ export async function createSale(
 
     if (itemError) {
       await client.from('sales').delete().eq('id', saleId);
-      throw new Error(`Enregistrement des lignes impossible : ${itemError.message}`);
+      throw new SupabaseOperationError(
+        `Enregistrement des lignes impossible : ${itemError.message}`,
+        {
+          code: itemError.code,
+          details: itemError.details,
+          hint: itemError.hint,
+        }
+      );
     }
 
     savedItems = (itemRows ?? []).map((item) => ({

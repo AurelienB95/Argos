@@ -12,6 +12,7 @@ import {
   formatSaleItemPaymentMethod,
   generateUUID,
   getDefaultSumUpProxyUrl,
+  isLikelyNetworkError,
   isValidSupabaseUrl,
   mergeSalesWithQueue,
   normalizePaymentMethod,
@@ -629,4 +630,16 @@ test('sale_items payment_method helpers map, normalize, and format values consis
   assert.equal(formatSaleItemPaymentMethod('cb'), 'CB');
   assert.equal(formatSaleItemPaymentMethod('especes'), 'Espèces');
   assert.equal(formatSaleItemPaymentMethod(undefined), null);
+});
+
+test('isLikelyNetworkError separates network drops from PostgreSQL/PostgREST errors', () => {
+  assert.equal(isLikelyNetworkError({code: '23505', message: 'duplicate key value'}), false);
+  assert.equal(isLikelyNetworkError({code: '23502', message: 'null value in column'}), false);
+  assert.equal(isLikelyNetworkError({code: 'PGRST204', message: 'Could not find column'}), false);
+  assert.equal(isLikelyNetworkError({code: '42501', message: 'permission denied'}), false);
+  assert.equal(isLikelyNetworkError(new Error('Enregistrement des lignes impossible')), false);
+
+  const fetchErr = new TypeError('Failed to fetch');
+  assert.equal(isLikelyNetworkError(fetchErr), true);
+  assert.equal(isLikelyNetworkError(new Error('NetworkError when attempting to fetch')), true);
 });

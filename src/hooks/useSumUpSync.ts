@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import type {
   ArgosSettings,
+  Channel,
   NewSalePayload,
   PaymentMethod,
   Sale,
@@ -21,6 +22,7 @@ import {fetchAndReconcileSumUp} from '../services/sumup';
 interface UseSumUpSyncOptions {
   settings: ArgosSettings;
   sales: Sale[];
+  channels: Channel[];
   activeChannelId: string | null;
   onAddSale: (payload: NewSalePayload) => Promise<Sale>;
   onDeleteSale: (id: string) => Promise<void>;
@@ -31,6 +33,7 @@ interface UseSumUpSyncOptions {
 export function useSumUpSync({
   settings,
   sales,
+  channels,
   activeChannelId,
   onAddSale,
   onDeleteSale,
@@ -214,19 +217,21 @@ export function useSumUpSync({
     setIsReviewOpen(false);
   }, []);
 
-  const resolveAddMissing = useCallback(
-    async (discrepancy: SumUpDiscrepancy, overrideChannelId?: string | null) => {
-      if (discrepancy.type !== 'missing_in_argos' || !discrepancy.sumup_transaction_id) return;
+  const buildMissingSalePayload = useCallback(
+    (discrepancy: SumUpDiscrepancy, overrideChannelId?: string | null): NewSalePayload => {
       const chosenChannelId =
         overrideChannelId !== undefined
           ? overrideChannelId
           : discrepancy.channel_id ?? activeChannelId ?? null;
+      const chosenChannel = chosenChannelId
+        ? channels.find((c) => c.id === chosenChannelId) ?? null
+        : null;
 
-      await onAddSale({
+      return {
         payment_method: 'CB',
         channel_id: chosenChannelId,
-        event_name: discrepancy.event_name || 'Import SumUp',
-        sumup_transaction_id: discrepancy.sumup_transaction_id,
+        event_name: chosenChannel?.name || discrepancy.event_name || 'Import SumUp',
+        sumup_transaction_id: discrepancy.sumup_transaction_id ?? null,
         created_at: discrepancy.created_at,
         items: [
           {
@@ -237,10 +242,53 @@ export function useSumUpSync({
             unit_cost: 0,
           },
         ],
-      });
+      };
+    },
+    [activeChannelId, channels]
+  );
+
+  const resolveAddMissing = useCallback(
+    async (discrepancy: SumUpDiscrepancy, overrideChannelId?: string | null) => {
+      if (discrepancy.type !== 'missing_in_argos' || !discrepancy.sumup_transaction_id) return;
+      await onAddSale(buildMissingSalePayload(discrepancy, overrideChannelId));
       removeDiscrepancy(discrepancy.id);
     },
-    [activeChannelId, onAddSale, removeDiscrepancy]
+    [buildMissingSalePayload, onAddSale, removeDiscrepancy]
+  );
+
+  const resolveAddAllMissing = useCallback(
+    async (
+      overrideChannelId?: string | null,
+      onProgress?: (current: number, total: number) => void
+    ): Promise<{added: number; failed: number; lastError: string | null}> => {
+      const missingItems = discrepancies.filter(
+        (d) => d.type === 'missing_in_argos' && Boolean(d.sumup_transaction_id)
+      );
+      if (missingItems.length === 0) {
+        return {added: 0, failed: 0, lastError: null};
+      }
+
+      let added = 0;
+      let failed = 0;
+      let lastError: string | null = null;
+
+      for (let i = 0; i < missingItems.length; i += 1) {
+        const item = missingItems[i];
+        onProgress?.(i + 1, missingItems.length);
+        try {
+          await onAddSale(buildMissingSalePayload(item, overrideChannelId));
+          removeDiscrepancy(item.id);
+          added += 1;
+        } catch (err) {
+          failed += 1;
+          lastError =
+            err instanceof Error ? err.message : 'Erreur lors de l’ajout de la vente SumUp.';
+        }
+      }
+
+      return {added, failed, lastError};
+    },
+    [buildMissingSalePayload, discrepancies, onAddSale, removeDiscrepancy]
   );
 
   const resolveIgnoreMissing = useCallback(
@@ -288,6 +336,7 @@ export function useSumUpSync({
     openReview,
     closeReview,
     resolveAddMissing,
+    resolveAddAllMissing,
     resolveIgnoreMissing,
     resolveDeleteExtra,
     resolveSwitchToCash,

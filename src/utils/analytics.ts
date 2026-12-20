@@ -811,3 +811,34 @@ export function formatSaleItemPaymentMethod(value?: string | null): PaymentMetho
   if (normalized === 'cb') return 'CB';
   return null;
 }
+
+export function isLikelyNetworkError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return true;
+  }
+  if (!err || typeof err !== 'object') return false;
+
+  const candidate = err as {name?: unknown; message?: unknown; code?: unknown};
+  const code = typeof candidate.code === 'string' ? candidate.code.trim() : '';
+  // Any PostgreSQL (5-char alphanumeric) or PostgREST (PGRST*) error code came from the server DB, not a network drop.
+  if (code && (/^[0-9A-Z]{5}$/i.test(code) || code.toUpperCase().startsWith('PGRST'))) {
+    return false;
+  }
+
+  const message =
+    typeof candidate.message === 'string' ? candidate.message.toLowerCase() : '';
+  const name = typeof candidate.name === 'string' ? candidate.name.toLowerCase() : '';
+
+  if (name === 'typeerror' && message.includes('fetch')) return true;
+  return (
+    message.includes('failed to fetch') ||
+    message.includes('networkerror') ||
+    message.includes('network request failed') ||
+    message.includes('load failed') ||
+    message.includes('fetch failed') ||
+    message.includes('err_internet_disconnected') ||
+    message.includes('err_network') ||
+    message.includes('timeout') ||
+    message.includes('abort')
+  );
+}
