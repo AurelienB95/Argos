@@ -175,6 +175,9 @@ export default function App() {
             sales={sales}
             activeChannelId={activeChannelId}
             loading={loading}
+            products={products}
+            settings={settings}
+            mode={mode}
             onSelectActiveChannel={setActiveChannelId}
             onAddChannel={addChannel}
             onEditChannel={editChannel}
