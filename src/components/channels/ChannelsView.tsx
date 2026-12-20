@@ -2,6 +2,7 @@ import {useMemo, useState} from 'react';
 import {
   Calendar,
   Check,
+  Globe,
   Pencil,
   Plus,
   Search,
@@ -45,6 +46,8 @@ function getChannelIcon(type: ChannelType) {
       return Store;
     case 'direct':
       return Zap;
+    case 'online':
+      return Globe;
   }
 }
 
@@ -249,6 +252,7 @@ export function ChannelsView({
                 {id: 'market', label: 'Marchés'},
                 {id: 'consignment', label: 'Dépôt-vente'},
                 {id: 'direct', label: 'Direct'},
+                {id: 'online', label: 'En ligne'},
               ] as const
             ).map((option) => {
               const active = typeFilter === option.id;
@@ -383,7 +387,9 @@ export function ChannelsView({
                             ? `Stand ${formatCurrency(channel.stand_fee)}`
                             : channel.type === 'consignment'
                               ? formatPercent(channel.commission_rate, 0)
-                              : '—'}
+                              : channel.type === 'online' && channel.commission_rate > 0
+                                ? formatPercent(channel.commission_rate, 2)
+                                : '—'}
                         </td>
 
                         <td className="py-4 px-4 text-right font-mono tabular-nums text-stone-600 dark:text-stone-400">
