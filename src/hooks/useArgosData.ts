@@ -42,7 +42,12 @@ import {
   updateProduct as sbUpdateProduct,
   updateSalePaymentMethod as sbUpdateSalePaymentMethod,
 } from '../services/supabase';
-import {generateUUID, mergeSalesWithQueue, roundCurrency} from '../utils/analytics';
+import {
+  generateUUID,
+  mergeSalesWithQueue,
+  roundCurrency,
+  toSaleItemPaymentMethod,
+} from '../utils/analytics';
 
 export type DataSourceMode = 'local' | 'supabase';
 
@@ -391,6 +396,7 @@ export function useArgosData(settings: ArgosSettings) {
       const totalCost = roundCurrency(
         payload.items.reduce((acc, item) => acc + item.unit_cost * item.quantity, 0)
       );
+      const itemPaymentMethod = toSaleItemPaymentMethod(payload.payment_method);
       const items: SaleItem[] = payload.items.map((item) => ({
         id: generateUUID(),
         sale_id: saleId,
@@ -399,6 +405,7 @@ export function useArgosData(settings: ArgosSettings) {
         quantity: item.quantity,
         unit_price: roundCurrency(item.unit_price),
         unit_cost: roundCurrency(item.unit_cost),
+        payment_method: itemPaymentMethod,
       }));
 
       const payloadWithId: NewSalePayload = {
@@ -524,6 +531,13 @@ export function useArgosData(settings: ArgosSettings) {
   const updateSalePaymentMethod = useCallback(
     async (id: string, paymentMethod: PaymentMethod): Promise<void> => {
       setError(null);
+      const itemPaymentMethod = toSaleItemPaymentMethod(paymentMethod);
+      const applyPaymentMethodToSale = (sale: Sale): Sale => ({
+        ...sale,
+        payment_method: paymentMethod,
+        items: sale.items.map((item) => ({...item, payment_method: itemPaymentMethod})),
+      });
+
       if (offlineQueue.some((item) => item.id === id)) {
         setOfflineQueue((prev) => {
           const next = prev.map((item) =>
@@ -531,7 +545,7 @@ export function useArgosData(settings: ArgosSettings) {
               ? {
                   ...item,
                   payload: {...item.payload, payment_method: paymentMethod},
-                  sale: {...item.sale, payment_method: paymentMethod},
+                  sale: applyPaymentMethodToSale(item.sale),
                 }
               : item
           );
@@ -543,9 +557,7 @@ export function useArgosData(settings: ArgosSettings) {
 
       if (!usingSupabase) {
         setSales((prev) => {
-          const next = prev.map((sale) =>
-            sale.id === id ? {...sale, payment_method: paymentMethod} : sale
-          );
+          const next = prev.map((sale) => (sale.id === id ? applyPaymentMethodToSale(sale) : sale));
           saveLocalSales(next);
           return next;
         });
@@ -556,9 +568,7 @@ export function useArgosData(settings: ArgosSettings) {
       if (!client) throw new Error('Supabase non configuré.');
       await sbUpdateSalePaymentMethod(client, id, paymentMethod);
       setSales((prev) =>
-        prev.map((sale) =>
-          sale.id === id ? {...sale, payment_method: paymentMethod} : sale
-        )
+        prev.map((sale) => (sale.id === id ? applyPaymentMethodToSale(sale) : sale))
       );
     },
     [offlineQueue, settings, usingSupabase]

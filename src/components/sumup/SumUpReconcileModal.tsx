@@ -90,11 +90,13 @@ export function SumUpReconcileModal({
 
   const resolvedChannel = (() => {
     if (!current) return null;
+    if (current.type === 'missing_in_argos') {
+      return selectedChannelId
+        ? channels.find((c) => c.id === selectedChannelId) ?? null
+        : null;
+    }
     if (current.channel_id) {
       return channels.find((c) => c.id === current.channel_id) ?? null;
-    }
-    if (current.type === 'missing_in_argos' && activeChannelId) {
-      return channels.find((c) => c.id === activeChannelId) ?? null;
     }
     return null;
   })();

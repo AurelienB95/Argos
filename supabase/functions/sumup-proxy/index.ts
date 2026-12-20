@@ -23,21 +23,18 @@ interface SumUpHistoryPayload {
   links?: SumUpLink[];
 }
 
-function getCorsHeaders(req: Request): Record<string, string> {
+function getCorsHeaders(_req: Request): Record<string, string> {
   const configuredOrigin = Deno.env.get('ALLOWED_ORIGIN')?.trim();
-  const requestOrigin = req.headers.get('origin') ?? '';
-  const allowOrigin = configuredOrigin
-    ? requestOrigin === configuredOrigin
-      ? configuredOrigin
-      : configuredOrigin
-    : '*';
-
-  return {
-    'Access-Control-Allow-Origin': allowOrigin,
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Origin': configuredOrigin || '*',
     'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Content-Type': 'application/json; charset=utf-8',
   };
+  if (configuredOrigin) {
+    headers.Vary = 'Origin';
+  }
+  return headers;
 }
 
 function jsonResponse(

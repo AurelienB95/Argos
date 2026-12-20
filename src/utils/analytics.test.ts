@@ -9,13 +9,16 @@ import {
   computeReconciliation,
   filterNewSumUpTransactions,
   filterSalesByPeriod,
+  formatSaleItemPaymentMethod,
   generateUUID,
   getDefaultSumUpProxyUrl,
   isValidSupabaseUrl,
   mergeSalesWithQueue,
   normalizePaymentMethod,
+  normalizeSaleItemPaymentMethod,
   parseSumUpAmount,
   reconcileSumUpTransactions,
+  toSaleItemPaymentMethod,
 } from './analytics';
 import type {Channel, Product, QueuedSale, Sale} from '../types';
 
@@ -610,4 +613,20 @@ test('reconcileSumUpTransactions returns fuzzyMatches, parses string amounts, ig
     newestTimeMs: baseMs + 60 * 60_000,
   });
   assert.equal(emptyRangeResult.discrepancies.length, 2);
+});
+
+test('sale_items payment_method helpers map, normalize, and format values consistently', () => {
+  assert.equal(toSaleItemPaymentMethod('CB'), 'cb');
+  assert.equal(toSaleItemPaymentMethod('Espèces'), 'especes');
+
+  assert.equal(normalizeSaleItemPaymentMethod('cb'), 'cb');
+  assert.equal(normalizeSaleItemPaymentMethod('CB'), 'cb');
+  assert.equal(normalizeSaleItemPaymentMethod('especes'), 'especes');
+  assert.equal(normalizeSaleItemPaymentMethod('Espèces'), 'especes');
+  assert.equal(normalizeSaleItemPaymentMethod('unknown'), undefined);
+  assert.equal(normalizeSaleItemPaymentMethod(null), undefined);
+
+  assert.equal(formatSaleItemPaymentMethod('cb'), 'CB');
+  assert.equal(formatSaleItemPaymentMethod('especes'), 'Espèces');
+  assert.equal(formatSaleItemPaymentMethod(undefined), null);
 });

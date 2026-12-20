@@ -11,7 +11,13 @@ import type {
   Sale,
   SaleItem,
 } from '../types';
-import {isValidSupabaseUrl, normalizePaymentMethod, roundCurrency} from '../utils/analytics';
+import {
+  isValidSupabaseUrl,
+  normalizePaymentMethod,
+  normalizeSaleItemPaymentMethod,
+  roundCurrency,
+  toSaleItemPaymentMethod,
+} from '../utils/analytics';
 
 let cachedClient: SupabaseClient | null = null;
 let cachedSignature = '';
@@ -316,50 +322,55 @@ export async function fetchSales(
   const pageSize = Math.max(50, Math.min(1000, options.pageSize ?? 500));
   const maxRows = Math.max(pageSize, options.maxRows ?? 5000);
   const fullSelect =
-    'id, total_amount, total_cost, net_margin, payment_method, channel_id, event_name, sumup_transaction_id, created_at, sale_items (id, sale_id, product_id, product_name, quantity, unit_price, unit_cost)';
+    'id, total_amount, total_cost, net_margin, payment_method, channel_id, event_name, sumup_transaction_id, created_at, sale_items (id, sale_id, product_id, product_name, quantity, unit_price, unit_cost, payment_method)' as const;
   const fallbackSelect =
-    'id, total_amount, total_cost, net_margin, payment_method, event_name, sumup_transaction_id, created_at, sale_items (id, sale_id, product_id, product_name, quantity, unit_price, unit_cost)';
+    'id, total_amount, total_cost, net_margin, payment_method, event_name, sumup_transaction_id, created_at, sale_items (id, sale_id, product_id, product_name, quantity, unit_price, unit_cost, payment_method)' as const;
 
   let includeChannelId = true;
   const rows: Array<Record<string, unknown>> = [];
 
   for (let offset = 0; offset < maxRows; offset += pageSize) {
     const upper = Math.min(offset + pageSize - 1, maxRows - 1);
-    let query = client
-      .from('sales')
-      .select(includeChannelId ? fullSelect : fallbackSelect)
-      .order('created_at', {ascending: false})
-      .range(offset, upper);
+    let batchRows: Array<Record<string, unknown>> = [];
 
-    if (options.sinceIso) query = query.gte('created_at', options.sinceIso);
-    if (options.untilIso) query = query.lte('created_at', options.untilIso);
+    const runQuery = async (withChannelId: boolean) => {
+      let query = withChannelId
+        ? client
+            .from('sales')
+            .select(fullSelect)
+            .order('created_at', {ascending: false})
+            .range(offset, upper)
+        : client
+            .from('sales')
+            .select(fallbackSelect)
+            .order('created_at', {ascending: false})
+            .range(offset, upper);
 
-    let {data, error} = await query;
+      if (options.sinceIso) query = query.gte('created_at', options.sinceIso);
+      if (options.untilIso) query = query.lte('created_at', options.untilIso);
+      return query;
+    };
+
+    let {data, error} = await runQuery(includeChannelId);
 
     // Graceful fallback if an existing Supabase sales table does not yet have channel_id column
     if (includeChannelId && error && error.message.toLowerCase().includes('channel_id')) {
       includeChannelId = false;
-      let retryQuery = client
-        .from('sales')
-        .select(fallbackSelect)
-        .order('created_at', {ascending: false})
-        .range(offset, upper);
-
-      if (options.sinceIso) retryQuery = retryQuery.gte('created_at', options.sinceIso);
-      if (options.untilIso) retryQuery = retryQuery.lte('created_at', options.untilIso);
-
-      const fallback = await retryQuery;
-      data = (fallback.data ?? []).map((row) => ({...row, channel_id: null}));
+      const fallback = await runQuery(false);
       error = fallback.error;
+      batchRows = ((fallback.data ?? []) as unknown as Array<Record<string, unknown>>).map(
+        (row) => ({...row, channel_id: null})
+      );
+    } else {
+      batchRows = (data ?? []) as unknown as Array<Record<string, unknown>>;
     }
 
     if (error) {
       throw new Error(`Lecture des ventes impossible : ${error.message}`);
     }
 
-    const batch = (data ?? []) as Array<Record<string, unknown>>;
-    rows.push(...batch);
-    if (batch.length < pageSize) {
+    rows.push(...batchRows);
+    if (batchRows.length < pageSize) {
       break;
     }
   }
@@ -376,6 +387,7 @@ export async function fetchSales(
       quantity: Number(item.quantity ?? 1),
       unit_price: Number(item.unit_price ?? 0),
       unit_cost: Number(item.unit_cost ?? 0),
+      payment_method: normalizeSaleItemPaymentMethod(item.payment_method),
     }));
 
     const payment = normalizePaymentMethod(row.payment_method);
@@ -452,7 +464,7 @@ export async function createSale(
     const existing = await client
       .from('sales')
       .select(
-        'id, total_amount, total_cost, net_margin, payment_method, channel_id, event_name, sumup_transaction_id, created_at, sale_items (id, sale_id, product_id, product_name, quantity, unit_price, unit_cost)'
+        'id, total_amount, total_cost, net_margin, payment_method, channel_id, event_name, sumup_transaction_id, created_at, sale_items (id, sale_id, product_id, product_name, quantity, unit_price, unit_cost, payment_method)'
       )
       .eq('id', payload.id)
       .maybeSingle();
@@ -479,6 +491,7 @@ export async function createSale(
           quantity: Number(item.quantity ?? 1),
           unit_price: Number(item.unit_price ?? 0),
           unit_cost: Number(item.unit_cost ?? 0),
+          payment_method: normalizeSaleItemPaymentMethod(item.payment_method),
         })),
       };
     }
@@ -489,6 +502,7 @@ export async function createSale(
   }
 
   const saleId = String(saleRow.id);
+  const itemPaymentMethod = toSaleItemPaymentMethod(normalizePaymentMethod(saleRow.payment_method));
   const itemsToInsert = payload.items.map((item) => ({
     sale_id: saleId,
     product_id: item.product_id,
@@ -496,6 +510,7 @@ export async function createSale(
     quantity: item.quantity,
     unit_price: roundCurrency(item.unit_price),
     unit_cost: roundCurrency(item.unit_cost),
+    payment_method: itemPaymentMethod,
   }));
 
   let savedItems: SaleItem[] = [];
@@ -503,7 +518,9 @@ export async function createSale(
     const {data: itemRows, error: itemError} = await client
       .from('sale_items')
       .insert(itemsToInsert)
-      .select('id, sale_id, product_id, product_name, quantity, unit_price, unit_cost');
+      .select(
+        'id, sale_id, product_id, product_name, quantity, unit_price, unit_cost, payment_method'
+      );
 
     if (itemError) {
       await client.from('sales').delete().eq('id', saleId);
@@ -518,6 +535,7 @@ export async function createSale(
       quantity: Number(item.quantity ?? 1),
       unit_price: Number(item.unit_price ?? 0),
       unit_cost: Number(item.unit_cost ?? 0),
+      payment_method: normalizeSaleItemPaymentMethod(item.payment_method) ?? itemPaymentMethod,
     }));
 
     // Best-effort stock decrement for linked products
@@ -568,6 +586,16 @@ export async function updateSalePaymentMethod(
     .eq('id', id);
   if (error) {
     throw new Error(`Mise à jour du mode de paiement impossible : ${error.message}`);
+  }
+
+  const {error: itemsError} = await client
+    .from('sale_items')
+    .update({payment_method: toSaleItemPaymentMethod(paymentMethod)})
+    .eq('sale_id', id);
+  if (itemsError) {
+    throw new Error(
+      `Mise à jour du mode de paiement des lignes impossible : ${itemsError.message}`
+    );
   }
 }
 
@@ -640,7 +668,8 @@ create table if not exists public.sale_items (
   product_name text not null,
   quantity integer not null default 1,
   unit_price numeric(10,2) not null default 0,
-  unit_cost numeric(10,2) not null default 0
+  unit_cost numeric(10,2) not null default 0,
+  payment_method text check (payment_method in ('cb', 'especes'))
 );
 
 -- Politiques RLS simples (usage personnel avec clé anon — adaptez si multi-utilisateurs)

@@ -54,6 +54,7 @@ export interface SaleItem {
   quantity: number;
   unit_price: number;
   unit_cost: number;
+  payment_method?: 'cb' | 'especes';
 }
 
 export interface Sale {

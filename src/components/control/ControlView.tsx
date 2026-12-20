@@ -21,6 +21,7 @@ import {
   computeReconciliation,
   formatCurrency,
   formatDateTime,
+  formatSaleItemPaymentMethod,
   getChannelTypeLabel,
   resolveSaleChannel,
   roundCurrency,
@@ -105,6 +106,11 @@ export function ControlView({
   }
 
   function handleTriggerSync() {
+    setErrorBanner(null);
+    if (syncFromDate && syncToDate && syncFromDate > syncToDate) {
+      setErrorBanner('La date de début de synchronisation doit être antérieure à la date de fin.');
+      return;
+    }
     const range: SumUpDateRange = {};
     if (syncFromDate) {
       range.oldestTime = new Date(`${syncFromDate}T00:00:00`).toISOString();
@@ -142,7 +148,7 @@ export function ControlView({
               max={syncToDate || undefined}
               onChange={(e) => setSyncFromDate(e.target.value)}
               aria-label="Date de début de synchro SumUp"
-              className="bg-transparent text-xs text-stone-900 dark:text-stone-100 focus:outline-none"
+              className="bg-transparent text-xs text-stone-900 dark:text-stone-100 [color-scheme:light] dark:[color-scheme:dark] focus:outline-none"
             />
             <label htmlFor="sumup-sync-to" className="text-[11px] text-stone-500 dark:text-stone-400 whitespace-nowrap pl-1">
               Au
@@ -154,7 +160,7 @@ export function ControlView({
               min={syncFromDate || undefined}
               onChange={(e) => setSyncToDate(e.target.value)}
               aria-label="Date de fin de synchro SumUp"
-              className="bg-transparent text-xs text-stone-900 dark:text-stone-100 focus:outline-none"
+              className="bg-transparent text-xs text-stone-900 dark:text-stone-100 [color-scheme:light] dark:[color-scheme:dark] focus:outline-none"
             />
             {(syncFromDate || syncToDate) && (
               <button
@@ -472,25 +478,41 @@ export function ControlView({
 
                   {sale.items.length > 0 && (
                     <div className="rounded-xl bg-stone-50 dark:bg-white/[0.03] px-3.5 py-2.5 divide-y divide-stone-200/60 dark:divide-white/[0.05]">
-                      {sale.items.map((item) => (
-                        <div
-                          key={item.id}
-                          className="py-1.5 flex items-center justify-between gap-4 text-xs"
-                        >
-                          <span className="text-stone-700 dark:text-stone-300">
-                            <span className="font-mono tabular-nums font-medium mr-1.5">
-                              {item.quantity}×
+                      {sale.items.map((item) => {
+                        const itemPaymentLabel = formatSaleItemPaymentMethod(item.payment_method);
+                        return (
+                          <div
+                            key={item.id}
+                            className="py-1.5 flex items-center justify-between gap-3 text-xs"
+                          >
+                            <span className="text-stone-700 dark:text-stone-300 flex items-center flex-wrap gap-x-2 gap-y-1 min-w-0">
+                              <span className="min-w-0">
+                                <span className="font-mono tabular-nums font-medium mr-1.5">
+                                  {item.quantity}×
+                                </span>
+                                {item.product_name}
+                              </span>
+                              {itemPaymentLabel && (
+                                <span
+                                  className={
+                                    itemPaymentLabel === 'CB'
+                                      ? 'inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold tracking-wide bg-amber-500/12 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300 shrink-0'
+                                      : 'inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold tracking-wide bg-stone-200/80 text-stone-700 dark:bg-white/[0.08] dark:text-stone-300 shrink-0'
+                                  }
+                                >
+                                  {itemPaymentLabel}
+                                </span>
+                              )}
                             </span>
-                            {item.product_name}
-                          </span>
-                          <span className="font-mono tabular-nums text-stone-600 dark:text-stone-400 shrink-0">
-                            {formatCurrency(item.unit_price * item.quantity)}
-                            <span className="text-stone-400 dark:text-stone-500 ml-2">
-                              (coût {formatCurrency(item.unit_cost * item.quantity)})
+                            <span className="font-mono tabular-nums text-stone-600 dark:text-stone-400 shrink-0">
+                              {formatCurrency(item.unit_price * item.quantity)}
+                              <span className="text-stone-400 dark:text-stone-500 ml-2">
+                                (coût {formatCurrency(item.unit_cost * item.quantity)})
+                              </span>
                             </span>
-                          </span>
-                        </div>
-                      ))}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </li>

@@ -136,7 +136,7 @@ async function fetchViaProxy(
 
   // Supabase Edge Functions expect apikey / Bearer anon key when JWT verification is active
   const sbKey = settings.supabaseKey.trim();
-  if (sbKey && proxyUrl.includes('.supabase.co')) {
+  if (sbKey && (proxyUrl.includes('.supabase.co') || proxyUrl.includes('/functions/v1/'))) {
     headers.apikey = sbKey;
     headers.Authorization = `Bearer ${sbKey}`;
   }

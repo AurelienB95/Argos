@@ -792,3 +792,22 @@ export function normalizeProductCategory(category: string): string {
 export function normalizePaymentMethod(raw: unknown): PaymentMethod {
   return String(raw ?? '').trim().toUpperCase() === 'CB' ? 'CB' : 'Espèces';
 }
+
+export function toSaleItemPaymentMethod(method: PaymentMethod): 'cb' | 'especes' {
+  return method === 'Espèces' ? 'especes' : 'cb';
+}
+
+export function normalizeSaleItemPaymentMethod(value: unknown): 'cb' | 'especes' | undefined {
+  if (typeof value !== 'string') return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'especes' || normalized === 'espèces') return 'especes';
+  if (normalized === 'cb') return 'cb';
+  return undefined;
+}
+
+export function formatSaleItemPaymentMethod(value?: string | null): PaymentMethod | null {
+  const normalized = normalizeSaleItemPaymentMethod(value);
+  if (normalized === 'especes') return 'Espèces';
+  if (normalized === 'cb') return 'CB';
+  return null;
+}
