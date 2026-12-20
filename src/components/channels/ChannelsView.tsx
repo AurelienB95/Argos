@@ -441,6 +441,14 @@ export function ChannelsView({
                             )}
                             <button
                               type="button"
+                              onClick={() => setSelectedProductsChannel((prev) => (prev?.id === channel.id ? null : channel))}
+                              title="Gérer les articles, tarifs et stocks"
+                              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg text-stone-500 hover:text-indigo-500 hover:bg-stone-100 dark:hover:bg-white/[0.06] cursor-pointer"
+                            >
+                              <Package className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => openEditModal(channel)}
                               aria-label={`Modifier « ${channel.name} »`}
                               className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 hover:bg-stone-100 dark:hover:bg-white/[0.06] cursor-pointer"
@@ -546,6 +554,14 @@ export function ChannelsView({
                           Utiliser en Caisse
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedProductsChannel((prev) => (prev?.id === channel.id ? null : channel))}
+                        className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg border border-stone-200 dark:border-white/10 text-xs font-medium text-indigo-600 dark:text-indigo-300 cursor-pointer"
+                      >
+                        <Package className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Articles</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => openEditModal(channel)}
