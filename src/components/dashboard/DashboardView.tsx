@@ -108,7 +108,7 @@ export function DashboardView({
             {mode === 'supabase' ? (
               <span>
                 Connecté à Supabase · Synchro SumUp 22h
-                {lastSyncLog ?  (${lastSyncLog.matched_count} rapprochés) : ''}
+                {lastSyncLog ? ' (' + lastSyncLog.matched_count + ' rapprochés)' : ''}
               </span>
             ) : (
               <>
