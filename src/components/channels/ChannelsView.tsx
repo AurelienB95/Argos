@@ -3,6 +3,7 @@ import {
   Calendar,
   Check,
   Globe,
+  Package,
   Pencil,
   Plus,
   Search,
@@ -12,7 +13,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type {Channel, ChannelInput, ChannelType, Sale} from '../../types';
+import type {ArgosSettings, Channel, ChannelInput, ChannelType, Product, Sale} from '../../types';
 import {
   formatChannelDateRange,
   formatCurrency,
@@ -22,6 +23,7 @@ import {
   roundCurrency,
 } from '../../utils/analytics';
 import {ChannelModal} from './ChannelModal';
+import {ChannelProductsPanel} from './ChannelProductsPanel';
 import {ConfirmDialog} from '../common/ConfirmDialog';
 
 interface ChannelsViewProps {
@@ -29,6 +31,9 @@ interface ChannelsViewProps {
   sales: Sale[];
   activeChannelId: string | null;
   loading: boolean;
+  products?: Product[];
+  settings?: ArgosSettings;
+  mode?: 'supabase' | 'demo';
   onSelectActiveChannel: (channelId: string) => void;
   onAddChannel: (input: ChannelInput) => Promise<Channel>;
   onEditChannel: (id: string, input: Partial<ChannelInput>) => Promise<Channel>;
@@ -56,6 +61,9 @@ export function ChannelsView({
   sales,
   activeChannelId,
   loading,
+  products = [],
+  settings,
+  mode = 'demo',
   onSelectActiveChannel,
   onAddChannel,
   onEditChannel,
@@ -67,6 +75,7 @@ export function ChannelsView({
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
+  const [selectedProductsChannel, setSelectedProductsChannel] = useState<Channel | null>(null);
   const [deletingChannel, setDeletingChannel] = useState<Channel | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
@@ -561,6 +570,15 @@ export function ChannelsView({
           </>
         )}
       </section>
+
+      {selectedProductsChannel && settings && (
+        <ChannelProductsPanel
+          channel={selectedProductsChannel}
+          products={products}
+          settings={settings}
+          mode={mode}
+        />
+      )}
 
       <ChannelModal
         open={isModalOpen}
