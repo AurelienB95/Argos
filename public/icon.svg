@@ -1,10 +1,88 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
-  <rect width="512" height="512" rx="112" fill="#0d0e11"/>
-  <rect x="24" y="24" width="464" height="464" rx="92" stroke="#d9a444" stroke-opacity="0.22" stroke-width="6"/>
-  <!-- Stylized candle vessel -->
-  <rect x="176" y="256" width="160" height="148" rx="22" fill="#1c1e24" stroke="#f2f1ee" stroke-opacity="0.18" stroke-width="10"/>
-  <line x1="256" y1="256" x2="256" y2="218" stroke="#f2f1ee" stroke-opacity="0.7" stroke-width="10" stroke-linecap="round"/>
-  <!-- Warm candle flame -->
-  <path d="M256 108C256 108 308 156 308 196C308 224.719 284.719 248 256 248C227.281 248 204 224.719 204 196C204 156 256 108 256 108Z" fill="#d9a444"/>
-  <path d="M256 154C256 154 282 180 282 200C282 214.359 270.359 226 256 226C241.641 226 230 214.359 230 200C230 180 256 154 256 154Z" fill="#fcf8ef"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="512" height="512">
+  <!-- Clip aux coins arrondis d'icône d'application -->
+  <defs>
+    <clipPath id="appIconClip">
+      <rect x="0" y="0" width="256" height="256" rx="56" />
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#appIconClip)">
+    <!-- Fond crème / rose poudré fidèle à la carte -->
+    <rect x="0" y="0" width="256" height="256" fill="#FCEAE6" />
+
+    <!-- Forme organique haut-gauche (bois de rose / terracotta doux) -->
+    <path d="M-10,-10 L110,-10 C150,40 165,125 90,175 C40,205 10,195 -10,185 Z" fill="#CCA9A1" opacity="0.82" />
+
+    <!-- Forme organique bas-droite (brun taupe) -->
+    <path d="M266,45 C220,75 200,130 190,185 C182,225 165,245 155,266 L266,266 Z" fill="#7D6558" />
+
+    <!-- Rameau floral haut-gauche (line art fin) -->
+    <g fill="none" stroke="#6E574A" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M40,108 C58,86 78,68 106,56" />
+      <!-- Feuilles -->
+      <path d="M58,88 C52,75 56,64 68,68 C70,78 65,85 58,88 Z" />
+      <path d="M74,74 C80,62 92,58 96,68 C88,75 80,76 74,74 Z" />
+      <!-- Petite tulipe -->
+      <path d="M56,92 C48,84 44,72 52,66 C56,72 60,78 56,92 Z" />
+      <!-- Boutons -->
+      <circle cx="110" cy="54" r="3" />
+      <circle cx="96" cy="48" r="2.5" />
+      <circle cx="122" cy="60" r="2.5" />
+    </g>
+
+    <!-- Rameau floral haut-droite (tulipes line art) -->
+    <g fill="none" stroke="#6E574A" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M214,104 C202,82 188,68 172,56" />
+      <!-- Tulipe principale -->
+      <path d="M172,56 C162,48 164,34 174,36 C180,38 184,46 172,56 Z" />
+      <path d="M170,38 L173,44 L178,39" />
+      <!-- Feuille -->
+      <path d="M192,76 C204,70 212,62 208,52 C198,56 192,66 192,76 Z" />
+      <!-- Petit bouton gauche -->
+      <path d="M188,72 C178,68 174,60 180,55 C186,58 190,64 188,72 Z" />
+    </g>
+
+    <!-- Rameau floral bas-gauche -->
+    <g fill="none" stroke="#6E574A" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M40,148 C56,174 74,194 94,206" />
+      <path d="M58,176 C46,180 42,190 50,196 C58,192 62,184 58,176 Z" />
+      <path d="M78,194 C72,206 78,216 88,214 C90,204 86,196 78,194 Z" />
+      <path d="M70,188 C60,196 60,208 68,212 C74,206 76,196 70,188 Z" />
+    </g>
+
+    <!-- Rameau floral bas-droite -->
+    <g fill="none" stroke="#6E574A" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M214,154 C194,180 166,198 134,204" />
+      <path d="M190,180 C196,192 192,204 180,200 C180,190 184,182 190,180 Z" />
+      <path d="M168,194 C162,204 152,208 148,198 C154,192 162,190 168,194 Z" />
+      <circle cx="128" cy="204" r="3" />
+      <circle cx="118" cy="198" r="2.5" />
+    </g>
+
+    <!-- ŒIL DE SUPERVISION (ARGOS) — trait fin, symétrique et épuré -->
+    <g fill="none" stroke="#6E574A" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Contour extérieur de la paupière -->
+      <path d="M50,128 C78,86 178,86 206,128 C178,170 78,170 50,128 Z" stroke-width="4" />
+      <!-- Double trait fin interne -->
+      <path d="M56,128 C82,92 174,92 200,128 C174,164 82,164 56,128 Z" stroke-width="1.6" opacity="0.65" />
+
+      <!-- Iris radar / boussole de supervision -->
+      <circle cx="128" cy="128" r="32" stroke-width="3" fill="#FCEAE6" fill-opacity="0.35" />
+      <circle cx="128" cy="128" r="22" stroke-width="1.5" opacity="0.7" />
+
+      <!-- Repères cardinaux fins (veille) -->
+      <line x1="128" y1="96" x2="128" y2="108" stroke-width="1.8" />
+      <line x1="128" y1="148" x2="128" y2="160" stroke-width="1.8" />
+      <line x1="96" y1="128" x2="108" y2="128" stroke-width="1.8" />
+      <line x1="148" y1="128" x2="160" y2="128" stroke-width="1.8" />
+
+      <!-- Petits points de veille sur l'iris -->
+      <circle cx="109" cy="109" r="2.2" fill="#FCEAE6" stroke="#6E574A" stroke-width="1.5" />
+      <circle cx="147" cy="147" r="2.2" fill="#FCEAE6" stroke="#6E574A" stroke-width="1.5" />
+
+      <!-- Pupille centrale avec reflet doux -->
+      <path d="M128,116 A12,12 0 1,0 140,128 A6,6 0 0,1 128,116 Z" fill="#6E574A" stroke="none" />
+      <circle cx="128" cy="128" r="12" stroke-width="2" />
+    </g>
+  </g>
 </svg>
