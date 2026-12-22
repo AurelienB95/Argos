@@ -422,38 +422,35 @@ export function useArgosData(settings: ArgosSettings, channelStockAdapter?: Chan
     async (id: string, input: Partial<ProductInput>): Promise<Product> => {
       setError(null);
       if (!usingSupabase) {
-        let updated: Product | null = null;
+        const current = products.find((product) => product.id === id);
+        if (!current) throw new Error('Produit introuvable.');
+        const updated: Product = {
+          ...current,
+          ...input,
+          name: input.name !== undefined ? input.name.trim() : current.name,
+          category:
+            input.category !== undefined
+              ? input.category.trim() || 'Classiques'
+              : current.category,
+          format: input.format !== undefined ? input.format.trim() : current.format,
+          cost_price:
+            input.cost_price !== undefined
+              ? roundCurrency(input.cost_price)
+              : current.cost_price,
+          sale_price:
+            input.sale_price !== undefined
+              ? roundCurrency(input.sale_price)
+              : current.sale_price,
+          stock:
+            input.stock !== undefined ? Math.max(0, Math.round(input.stock)) : current.stock,
+        };
         setProducts((prev) => {
           const next = prev
-            .map((product) => {
-              if (product.id !== id) return product;
-              updated = {
-                ...product,
-                ...input,
-                name: input.name !== undefined ? input.name.trim() : product.name,
-                category:
-                  input.category !== undefined
-                    ? input.category.trim() || 'Classiques'
-                    : product.category,
-                format: input.format !== undefined ? input.format.trim() : product.format,
-                cost_price:
-                  input.cost_price !== undefined
-                    ? roundCurrency(input.cost_price)
-                    : product.cost_price,
-                sale_price:
-                  input.sale_price !== undefined
-                    ? roundCurrency(input.sale_price)
-                    : product.sale_price,
-                stock:
-                  input.stock !== undefined ? Math.max(0, Math.round(input.stock)) : product.stock,
-              };
-              return updated;
-            })
+            .map((product) => (product.id === id ? updated : product))
             .sort((a, b) => a.name.localeCompare(b.name, 'fr'));
           saveLocalProducts(next);
           return next;
         });
-        if (!updated) throw new Error('Produit introuvable.');
         return updated;
       }
 
@@ -467,7 +464,7 @@ export function useArgosData(settings: ArgosSettings, channelStockAdapter?: Chan
       );
       return updated;
     },
-    [settings, usingSupabase]
+    [products, settings, usingSupabase]
   );
 
   const removeProduct = useCallback(

@@ -52,7 +52,7 @@ export function ProductsView({
 }: ProductsViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('active');
 
   const [managedCategories, setManagedCategories] = useState<string[]>(() =>
     loadManagedCategories()
@@ -66,17 +66,25 @@ export function ProductsView({
   const [submitting, setSubmitting] = useState(false);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDeactivateProductId, setConfirmDeactivateProductId] = useState<string | null>(null);
+  const [togglingProductId, setTogglingProductId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isModalOpen) return;
+    if (!isModalOpen && !confirmDeactivateProductId) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setIsModalOpen(false);
+      if (event.key === 'Escape') {
+        if (confirmDeactivateProductId) {
+          setConfirmDeactivateProductId(null);
+        } else if (isModalOpen) {
+          setIsModalOpen(false);
+        }
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isModalOpen]);
+  }, [isModalOpen, confirmDeactivateProductId]);
 
   const categories = useMemo(
     () => mergeProductCategories(managedCategories, products),
@@ -300,6 +308,76 @@ export function ProductsView({
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Suppression impossible.');
     }
+  }
+
+  const confirmDeactivateProduct = useMemo(
+    () =>
+      confirmDeactivateProductId
+        ? products.find((p) => p.id === confirmDeactivateProductId) ?? null
+        : null,
+    [confirmDeactivateProductId, products]
+  );
+
+  const confirmDeactivateActiveChannels = useMemo(
+    () =>
+      confirmDeactivateProduct
+        ? getActiveChannelsWithProduct(confirmDeactivateProduct.id, channelProducts, channels)
+        : [],
+    [confirmDeactivateProduct, channelProducts, channels]
+  );
+
+  const confirmDeactivateChannelStock = confirmDeactivateProduct
+    ? stockBreakdownByProductId.get(confirmDeactivateProduct.id)?.channelStock ?? 0
+    : 0;
+
+  async function applyToggleActive(product: Product, nextActive: boolean) {
+    setActionError(null);
+    setTogglingProductId(product.id);
+    try {
+      if (nextActive) {
+        await onEditProduct(product.id, {is_active: true});
+        setFeedback(`« ${product.name} » réactivé.`);
+      } else {
+        let returnedFromChannels = 0;
+        if (onReturnProductStockToAtelier) {
+          returnedFromChannels = await onReturnProductStockToAtelier(product.id);
+        }
+        const patch: Partial<ProductInput> =
+          returnedFromChannels > 0
+            ? {
+                is_active: false,
+                stock: Math.max(0, Math.round(product.stock) + returnedFromChannels),
+              }
+            : {is_active: false};
+        await onEditProduct(product.id, patch);
+        setFeedback(
+          returnedFromChannels > 0
+            ? `« ${product.name} » désactivé (${returnedFromChannels} unité${returnedFromChannels > 1 ? 's' : ''} remise${returnedFromChannels > 1 ? 's' : ''} en stock atelier · liaisons canaux conservées).`
+            : `« ${product.name} » désactivé.`
+        );
+      }
+      setConfirmDeactivateProductId(null);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Impossible de modifier le statut du produit.'
+      );
+    } finally {
+      setTogglingProductId(null);
+    }
+  }
+
+  function handleStatusClick(product: Product) {
+    if (!product.is_active) {
+      void applyToggleActive(product, true);
+      return;
+    }
+    const activeChannels = getActiveChannelsWithProduct(product.id, channelProducts, channels);
+    const channelStock = stockBreakdownByProductId.get(product.id)?.channelStock ?? 0;
+    if (activeChannels.length > 0 || channelStock > 0) {
+      setConfirmDeactivateProductId(product.id);
+      return;
+    }
+    void applyToggleActive(product, false);
   }
 
   return (
@@ -557,8 +635,44 @@ export function ProductsView({
                             {channelStock > 0 ? ` · Canaux ${channelStock}` : ''}
                           </span>
                         </td>
-                        <td className="py-4 px-4 text-xs text-stone-600 dark:text-stone-400">
-                          {product.is_active ? 'Actif' : 'Inactif'}
+                        <td className="py-4 px-4 text-xs">
+                          <button
+                            type="button"
+                            disabled={togglingProductId === product.id}
+                            onClick={() => handleStatusClick(product)}
+                            aria-pressed={product.is_active}
+                            aria-label={
+                              product.is_active
+                                ? `Désactiver « ${product.name} »`
+                                : `Activer « ${product.name} »`
+                            }
+                            title={
+                              product.is_active
+                                ? 'Cliquer pour passer ce produit en inactif'
+                                : 'Cliquer pour réactiver ce produit'
+                            }
+                            className={`inline-flex items-center gap-1.5 min-h-[32px] px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                              product.is_active
+                                ? 'border-amber-500/35 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300 dark:border-amber-400/30 dark:hover:bg-amber-400/20'
+                                : 'border-stone-200 bg-stone-100 text-stone-600 hover:bg-stone-200/80 dark:border-white/10 dark:bg-white/[0.04] dark:text-stone-400 dark:hover:bg-white/[0.08]'
+                            }`}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                product.is_active
+                                  ? 'bg-amber-600 dark:bg-amber-400'
+                                  : 'bg-stone-400 dark:bg-stone-500'
+                              }`}
+                            />
+                            <span>
+                              {togglingProductId === product.id
+                                ? '...'
+                                : product.is_active
+                                  ? 'Actif'
+                                  : 'Inactif'}
+                            </span>
+                          </button>
                         </td>
                         <td className="py-4 pl-4 pr-6 text-right">
                           {isConfirming ? (
@@ -627,8 +741,6 @@ export function ProductsView({
                         <p className="mt-0.5 text-xs text-stone-500 dark:text-stone-400">
                           {product.category}
                           {product.format ? ` · ${product.format}` : ''}
-                          {' · '}
-                          {product.is_active ? 'Actif' : 'Inactif'}
                         </p>
                       </div>
                       <p className="font-mono tabular-nums text-sm font-semibold text-stone-900 dark:text-stone-100 shrink-0">
@@ -674,44 +786,79 @@ export function ProductsView({
                       </p>
                     )}
 
-                    <div className="flex items-center justify-end gap-2 pt-1">
-                      {isConfirming ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(product)}
-                            className="min-h-[40px] px-3 rounded-lg bg-red-600 text-white text-xs font-medium cursor-pointer"
-                          >
-                            Confirmer la suppression
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="min-h-[40px] px-3 rounded-lg border border-stone-200 dark:border-white/10 text-xs text-stone-600 dark:text-stone-300 cursor-pointer"
-                          >
-                            Annuler
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(product)}
-                            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg border border-stone-200 dark:border-white/10 text-xs font-medium text-stone-700 dark:text-stone-200 cursor-pointer"
-                          >
-                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Modifier</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(product.id)}
-                            aria-label={`Supprimer « ${product.name} »`}
-                            className="inline-flex items-center justify-center min-h-[40px] min-w-[40px] rounded-lg border border-stone-200 dark:border-white/10 text-stone-500 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                          >
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                          </button>
-                        </>
-                      )}
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={togglingProductId === product.id}
+                        onClick={() => handleStatusClick(product)}
+                        aria-pressed={product.is_active}
+                        aria-label={
+                          product.is_active
+                            ? `Désactiver « ${product.name} »`
+                            : `Activer « ${product.name} »`
+                        }
+                        className={`inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg border text-xs font-medium transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                          product.is_active
+                            ? 'border-amber-500/35 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300 dark:border-amber-400/30 dark:hover:bg-amber-400/20'
+                            : 'border-stone-200 bg-stone-100 text-stone-600 hover:bg-stone-200/80 dark:border-white/10 dark:bg-white/[0.04] dark:text-stone-400 dark:hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            product.is_active
+                              ? 'bg-amber-600 dark:bg-amber-400'
+                              : 'bg-stone-400 dark:bg-stone-500'
+                          }`}
+                        />
+                        <span>
+                          {togglingProductId === product.id
+                            ? '...'
+                            : product.is_active
+                              ? 'Actif'
+                              : 'Inactif'}
+                        </span>
+                      </button>
+
+                      <div className="flex items-center justify-end gap-2">
+                        {isConfirming ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleDelete(product)}
+                              className="min-h-[40px] px-3 rounded-lg bg-red-600 text-white text-xs font-medium cursor-pointer"
+                            >
+                              Confirmer la suppression
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="min-h-[40px] px-3 rounded-lg border border-stone-200 dark:border-white/10 text-xs text-stone-600 dark:text-stone-300 cursor-pointer"
+                            >
+                              Annuler
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(product)}
+                              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg border border-stone-200 dark:border-white/10 text-xs font-medium text-stone-700 dark:text-stone-200 cursor-pointer"
+                            >
+                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Modifier</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(product.id)}
+                              aria-label={`Supprimer « ${product.name} »`}
+                              className="inline-flex items-center justify-center min-h-[40px] min-w-[40px] rounded-lg border border-stone-200 dark:border-white/10 text-stone-500 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                            >
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -997,6 +1144,87 @@ export function ProductsView({
           </div>
         </div>
       )}
+      {confirmDeactivateProduct && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="deactivate-product-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setConfirmDeactivateProductId(null);
+          }}
+        >
+          <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#14161b] p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <h2
+                id="deactivate-product-title"
+                className="text-base font-semibold text-stone-900 dark:text-stone-50 flex items-center gap-2"
+              >
+                <AlertTriangle
+                  className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>Désactiver « {confirmDeactivateProduct.name} » ?</span>
+              </h2>
+              <button
+                type="button"
+                onClick={() => setConfirmDeactivateProductId(null)}
+                aria-label="Fermer la confirmation"
+                className="min-h-[36px] min-w-[36px] -mr-1.5 -mt-1 inline-flex items-center justify-center rounded-xl text-stone-500 hover:bg-stone-100 dark:hover:bg-white/[0.06] cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-amber-400/50 bg-amber-50 dark:bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+              {confirmDeactivateActiveChannels.length > 0 && (
+                <p>
+                  Ce produit est encore présent dans{' '}
+                  <strong>
+                    {confirmDeactivateActiveChannels.length}{' '}
+                    {confirmDeactivateActiveChannels.length > 1 ? 'canaux actifs' : 'canal actif'}
+                  </strong>{' '}
+                  :{' '}
+                  {confirmDeactivateActiveChannels
+                    .map((c) => `${c.channelName} (${c.allocatedStock} u.)`)
+                    .join(', ')}
+                  . Il ne sera pas retiré automatiquement de ces canaux, mais il ne sera plus
+                  vendable en Caisse.
+                </p>
+              )}
+              {confirmDeactivateChannelStock > 0 && (
+                <p className="font-medium">
+                  {confirmDeactivateChannelStock} unité
+                  {confirmDeactivateChannelStock > 1 ? 's' : ''} reviendr
+                  {confirmDeactivateChannelStock > 1 ? 'ont' : 'a'} automatiquement en stock atelier
+                  à la confirmation.
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDeactivateProductId(null)}
+                className="min-h-[42px] px-4 rounded-xl border border-stone-200 dark:border-white/10 text-sm font-medium text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/[0.05] cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={togglingProductId === confirmDeactivateProduct.id}
+                onClick={() => void applyToggleActive(confirmDeactivateProduct, false)}
+                className="min-h-[42px] px-4 rounded-xl bg-amber-500 text-stone-950 text-sm font-semibold hover:bg-amber-400 disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                {togglingProductId === confirmDeactivateProduct.id
+                  ? 'Désactivation...'
+                  : 'Désactiver'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <CategoriesManagerModal
         open={isCategoriesModalOpen}
         onClose={() => setIsCategoriesModalOpen(false)}
