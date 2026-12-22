@@ -116,6 +116,33 @@ export function getSupabaseClient(settings: ArgosSettings): SupabaseClient | nul
   return cachedClient;
 }
 
+export function hasArgosRole(session: { user?: { app_metadata?: Record<string, unknown> } } | null): boolean {
+  return session?.user?.app_metadata?.role === 'argos';
+}
+
+export async function signInArgosWithEmail(
+  client: SupabaseClient,
+  email: string,
+  password: string
+) {
+  const { data, error } = await client.auth.signInWithPassword({
+    email: email.trim(),
+    password,
+  });
+  if (error) throw error;
+
+  if (!hasArgosRole(data.session)) {
+    await client.auth.signOut();
+    throw new Error("Ce compte n'a pas le rôle 'argos' dans app_metadata.");
+  }
+  return data.session;
+}
+
+export async function signOutArgos(client: SupabaseClient): Promise<void> {
+  const { error } = await client.auth.signOut();
+  if (error) throw error;
+}
+
 export interface ConnectionTestResult {
   ok: boolean;
   message: string;
