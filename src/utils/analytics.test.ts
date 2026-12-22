@@ -1,33 +1,48 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildCategoryAssignBatch,
+  buildCopyChannelProductsPlan,
   buildDiscountSaleItem,
   calculateCartDiscount,
   calculateCartTotals,
   calculateUnitMargin,
   computeChannelComparison,
   computeChannelLiveStats,
+  computeChannelPriceSummary,
   computeDashboardStats,
+  computeEditSaleStockPlan,
   computeHourlySalesSeries,
   computeMultiChannelLiveStats,
+  computeProductStockBreakdown,
   computeReconciliation,
   computeSaleStockDeltas,
+  computeSaleStockPlan,
+  computeTransferStockAdjustment,
+  countProductsByCategory,
   detectDuplicateSales,
   distributeDiscountAcrossPositiveItems,
   filterNewSumUpTransactions,
+  filterProductsForChannel,
   filterSalesByChannels,
   filterSalesByDateRange,
   filterSalesByPeriod,
+  findCategoryMatch,
   findChannelForDate,
   formatSaleItemPaymentMethod,
   generateUUID,
+  getActiveChannelsWithProduct,
+  getChannelSoldProductIds,
   getDefaultSumUpProxyUrl,
   getPaymentMethodCandidates,
   groupDiscrepanciesByAutoChannel,
+  groupProductsByCategory,
   groupSalesChronologically,
   isLikelyNetworkError,
   isPaymentMethodCheckError,
   isValidSupabaseUrl,
+  makeChannelProductKey,
+  mergeProductCategories,
   mergeSalesWithQueue,
   normalizePaymentMethod,
   normalizeSaleItemPaymentMethod,
@@ -35,8 +50,9 @@ import {
   reconcileSumUpTransactions,
   toLocalDateKey,
   toSaleItemPaymentMethod,
+  validateActiveSaleItems,
 } from './analytics';
-import type {Channel, Product, QueuedSale, Sale} from '../types';
+import type {Channel, ChannelProduct, Product, QueuedSale, Sale} from '../types';
 
 const sampleProductA: Product = {
   id: 'p1',
@@ -1102,3 +1118,418 @@ test('computeChannelComparison calculates stand fees once, consignment commissio
   const dashStats = computeDashboardStats(sales, channels);
   assert.equal(dashStats.topProducts.some((p) => p.name.includes('Remise')), false);
 });
+
+test('groupProductsByCategory groups alphabetically and matches diacritic-insensitive queries', () => {
+  const products: Product[] = [
+    sampleProductB, // Fraîches
+    sampleProductA, // Boisées
+    {
+      id: 'p3',
+      name: 'Bougie Cèdre Épicé',
+      category: 'Boisées',
+      format: '250g',
+      cost_price: 6,
+      sale_price: 25,
+      stock: 5,
+      is_active: true,
+      created_at: '2026-12-01T10:00:00.000Z',
+    },
+  ];
+
+  const allGroups = groupProductsByCategory(products);
+  assert.deepEqual(
+    allGroups.map((g) => g.category),
+    ['Boisées', 'Fraîches']
+  );
+  assert.deepEqual(
+    allGroups[0].products.map((p) => p.id),
+    ['p1', 'p3']
+  );
+
+  // Search matching category without accent
+  const byCat = groupProductsByCategory(products, 'fraiches');
+  assert.equal(byCat.length, 1);
+  assert.equal(byCat[0].category, 'Fraîches');
+  assert.equal(byCat[0].products[0].id, 'p2');
+
+  // Search matching product name without accent
+  const byName = groupProductsByCategory(products, 'cedre epice');
+  assert.equal(byName.length, 1);
+  assert.equal(byName[0].products[0].id, 'p3');
+});
+
+test('filterProductsForChannel keeps only sold or assigned active products with effective pricing', () => {
+  const productC: Product = {
+    id: 'p3',
+    name: 'Bougie Vanille',
+    category: 'Gourmandes',
+    format: '180g',
+    cost_price: 5,
+    sale_price: 20,
+    stock: 7,
+    is_active: true,
+    created_at: '2026-12-01T10:00:00.000Z',
+  };
+  const productInactive: Product = {
+    ...productC,
+    id: 'p4',
+    name: 'Ancienne Édition',
+    is_active: false,
+  };
+  const allProducts = [sampleProductA, sampleProductB, productC, productInactive];
+
+  const channelProducts: ChannelProduct[] = [
+    {
+      id: 'cp1',
+      channel_id: 'c-market',
+      product_id: 'p3',
+      is_listed: true,
+      override_price: 22.5,
+      allocated_stock: 4,
+      last_restocked_at: null,
+      created_at: '2026-12-01T10:00:00.000Z',
+      updated_at: '2026-12-01T10:00:00.000Z',
+    },
+    {
+      id: 'cp2',
+      channel_id: 'c-consign',
+      product_id: 'p2',
+      is_listed: true,
+      override_price: 24,
+      allocated_stock: 3,
+      last_restocked_at: null,
+      created_at: '2026-12-01T10:00:00.000Z',
+      updated_at: '2026-12-01T10:00:00.000Z',
+    },
+    {
+      id: 'cp-inactive',
+      channel_id: 'c-market',
+      product_id: 'p4',
+      is_listed: true,
+      override_price: null,
+      allocated_stock: 2,
+      last_restocked_at: null,
+      created_at: '2026-12-01T10:00:00.000Z',
+      updated_at: '2026-12-01T10:00:00.000Z',
+    },
+  ];
+
+  const sales: Sale[] = [
+    makeSale({
+      id: 's-market',
+      channel_id: 'c-market',
+      items: [
+        {id: 'i1', sale_id: 's-market', product_id: 'p1', product_name: 'Ambre', quantity: 1, unit_price: 19, unit_cost: 5.5},
+        {id: 'i2', sale_id: 's-market', product_id: null, product_name: 'Remise (−2,00 €)', quantity: 1, unit_price: -2, unit_cost: 0},
+      ],
+    }),
+  ];
+
+  const soldIds = getChannelSoldProductIds(sales, 'c-market', sampleChannels);
+  assert.deepEqual(Array.from(soldIds), ['p1']);
+
+  const restricted = filterProductsForChannel(allProducts, 'c-market', channelProducts, sales, sampleChannels);
+  assert.equal(restricted.isRestrictedToChannel, true);
+  assert.equal(restricted.channelEligibleCount, 2);
+  assert.deepEqual(
+    restricted.products.map((p) => p.id).sort(),
+    ['p1', 'p3']
+  );
+  assert.equal(restricted.overridePriceByProductId.get('p3'), 22.5);
+  assert.equal(restricted.allocatedStockByProductId.get('p3'), 4);
+  assert.equal(restricted.soldIds.has('p1'), true);
+  assert.equal(restricted.assignedIds.has('p3'), true);
+
+  // showAll exposes full active catalog while retaining channel metadata
+  const expanded = filterProductsForChannel(allProducts, 'c-market', channelProducts, sales, sampleChannels, {
+    showAll: true,
+  });
+  assert.equal(expanded.isRestrictedToChannel, false);
+  assert.deepEqual(
+    expanded.products.map((p) => p.id).sort(),
+    ['p1', 'p2', 'p3']
+  );
+  assert.equal(expanded.overridePriceByProductId.get('p3'), 22.5);
+});
+
+test('computeProductStockBreakdown sums atelier and channel allocations into global stock', () => {
+  const product: Product = {...sampleProductA, id: 'p1', stock: 12};
+  const channels: Channel[] = [
+    ...sampleChannels,
+    {
+      id: 'c-old',
+      name: 'Ancien Marché',
+      type: 'market',
+      stand_fee: 0,
+      commission_rate: 0,
+      start_date: null,
+      end_date: null,
+      is_active: false,
+      created_at: '2026-10-01T00:00:00.000Z',
+    },
+  ];
+  const cps: ChannelProduct[] = [
+    {
+      id: 'cp1',
+      channel_id: 'c-market',
+      product_id: 'p1',
+      is_listed: true,
+      override_price: 24,
+      allocated_stock: 6,
+      last_restocked_at: null,
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    },
+    {
+      id: 'cp2',
+      channel_id: 'c-consign',
+      product_id: 'p1',
+      is_listed: true,
+      override_price: null,
+      allocated_stock: 4,
+      last_restocked_at: null,
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    },
+    {
+      id: 'cp3',
+      channel_id: 'c-old',
+      product_id: 'p1',
+      is_listed: true,
+      override_price: null,
+      allocated_stock: 2,
+      last_restocked_at: null,
+      created_at: '2026-10-01T00:00:00.000Z',
+      updated_at: '2026-10-01T00:00:00.000Z',
+    },
+  ];
+
+  const breakdown = computeProductStockBreakdown(product, cps, channels);
+  assert.equal(breakdown.atelierStock, 12);
+  assert.equal(breakdown.channelStock, 12);
+  assert.equal(breakdown.activeChannelStock, 10);
+  assert.equal(breakdown.globalStock, 24);
+  assert.equal(breakdown.allocations[0].channelId, 'c-market');
+  assert.equal(breakdown.allocations[2].isActive, false);
+});
+
+test('computeChannelPriceSummary computes override delta and net margin after commission', () => {
+  const summary = computeChannelPriceSummary(20, 25, 5, 20);
+  assert.equal(summary.hasOverride, true);
+  assert.equal(summary.diffAmount, 5);
+  assert.equal(summary.diffPercent, 25);
+  assert.equal(summary.unitMargin, 20);
+  // 25 - 5 - (25 * 0.20) = 15
+  assert.equal(summary.netUnitMargin, 15);
+  assert.equal(summary.netMarginRate, 60);
+
+  const same = computeChannelPriceSummary(20, 20, 5, 0);
+  assert.equal(same.hasOverride, false);
+  assert.equal(same.diffAmount, 0);
+});
+
+test('computeTransferStockAdjustment transfers between atelier and channel without losing units', () => {
+  // Normal transfer +4 from atelier to channel
+  const up = computeTransferStockAdjustment(10, 3, 7);
+  assert.equal(up.nextAtelierStock, 6);
+  assert.equal(up.nextAllocatedStock, 7);
+  assert.equal(up.atelierDelta, -4);
+  assert.equal(up.shortAtelier, false);
+
+  // Returning 2 units from channel to atelier
+  const down = computeTransferStockAdjustment(6, 7, 5);
+  assert.equal(down.nextAtelierStock, 8);
+  assert.equal(down.nextAllocatedStock, 5);
+  assert.equal(down.atelierDelta, 2);
+  assert.equal(down.shortAtelier, false);
+
+  // Allocating beyond atelier clamps atelier at 0 and flags shortAtelier
+  const over = computeTransferStockAdjustment(2, 1, 6);
+  assert.equal(over.nextAtelierStock, 0);
+  assert.equal(over.nextAllocatedStock, 6);
+  assert.equal(over.atelierDelta, -2);
+  assert.equal(over.shortAtelier, true);
+});
+
+test('computeSaleStockPlan and computeEditSaleStockPlan route decrements to channel vs atelier pools', () => {
+  const products: Product[] = [
+    {...sampleProductA, id: 'p1', stock: 5, is_active: true},
+    {...sampleProductB, id: 'p2', stock: 3, is_active: true},
+  ];
+  const cps: ChannelProduct[] = [
+    {
+      id: 'cp-m-p1',
+      channel_id: 'c-market',
+      product_id: 'p1',
+      is_listed: true,
+      override_price: null,
+      allocated_stock: 1,
+      last_restocked_at: null,
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    },
+    {
+      id: 'cp-c-p1',
+      channel_id: 'c-consign',
+      product_id: 'p1',
+      is_listed: true,
+      override_price: null,
+      allocated_stock: 4,
+      last_restocked_at: null,
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    },
+  ];
+
+  // p1 is assigned to c-market (only 1 left, requested 2 => warning), p2 not assigned => atelier
+  const plan = computeSaleStockPlan(
+    [
+      {product_id: 'p1', product_name: 'Ambre', quantity: 2, unit_price: 22},
+      {product_id: 'p2', product_name: 'Coton', quantity: 1, unit_price: 19.5},
+      {product_id: null, product_name: 'Remise', quantity: 1, unit_price: -2},
+    ],
+    'c-market',
+    products,
+    cps
+  );
+
+  assert.equal(plan.channelDeltas.get(makeChannelProductKey('c-market', 'p1')), 2);
+  assert.equal(plan.atelierDeltas.get('p2'), 1);
+  assert.equal(plan.warnings.length, 1);
+  assert.equal(plan.warnings[0].pool, 'channel');
+  assert.equal(plan.warnings[0].available, 1);
+  assert.equal(plan.warnings[0].requested, 2);
+
+  // Reassigning sale from c-market to c-consign restores 2 to c-market and consumes 2 from c-consign
+  const editPlan = computeEditSaleStockPlan(
+    {
+      channel_id: 'c-market',
+      items: [
+        {id: 'i1', sale_id: 's1', product_id: 'p1', product_name: 'Ambre', quantity: 2, unit_price: 22, unit_cost: 5},
+      ],
+    },
+    'c-consign',
+    [{product_id: 'p1', product_name: 'Ambre', quantity: 2, unit_price: 22}],
+    cps
+  );
+  assert.equal(editPlan.channelDeltas.get(makeChannelProductKey('c-market', 'p1')), -2);
+  assert.equal(editPlan.channelDeltas.get(makeChannelProductKey('c-consign', 'p1')), 2);
+  assert.equal(editPlan.atelierDeltas.size, 0);
+});
+
+test('validateActiveSaleItems, getActiveChannelsWithProduct, category batch, and copy channel helpers', () => {
+  const products: Product[] = [
+    {...sampleProductA, id: 'p1', category: 'Boisées', is_active: true},
+    {...sampleProductB, id: 'p2', category: 'Boisées', is_active: true},
+    {...sampleProductA, id: 'p3', name: 'Archivée', category: 'Boisées', is_active: false},
+  ];
+  const cps: ChannelProduct[] = [
+    {
+      id: 'cp1',
+      channel_id: 'c-market',
+      product_id: 'p1',
+      is_listed: true,
+      override_price: 25,
+      allocated_stock: 5,
+      last_restocked_at: null,
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    },
+    {
+      id: 'cp2',
+      channel_id: 'c-market',
+      product_id: 'p3',
+      is_listed: true,
+      override_price: null,
+      allocated_stock: 2,
+      last_restocked_at: null,
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    },
+    {
+      id: 'cp3',
+      channel_id: 'c-consign',
+      product_id: 'p1',
+      is_listed: true,
+      override_price: 24,
+      allocated_stock: 3,
+      last_restocked_at: null,
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    },
+  ];
+
+  const invalid = validateActiveSaleItems(
+    [
+      {product_id: 'p1', product_name: 'Ambre', unit_price: 22},
+      {product_id: 'p3', product_name: 'Archivée', unit_price: 18},
+      {product_id: null, product_name: 'Remise', unit_price: -2},
+    ],
+    products
+  );
+  assert.equal(invalid.length, 1);
+  assert.equal(invalid[0].productId, 'p3');
+
+  const activeChannels = getActiveChannelsWithProduct('p1', cps, sampleChannels);
+  assert.equal(activeChannels.length, 2);
+
+  const batch = buildCategoryAssignBatch(products, cps, 'c-market');
+  assert.deepEqual(
+    batch.map((p) => p.id),
+    ['p2']
+  );
+
+  // Add p2 to c-market to test copy skips existing p1 and inactive p3
+  const copyPlan = buildCopyChannelProductsPlan(
+    'c-market',
+    'c-consign',
+    [
+      ...cps,
+      {
+        id: 'cp4',
+        channel_id: 'c-market',
+        product_id: 'p2',
+        is_listed: true,
+        override_price: 18,
+        allocated_stock: 4,
+        last_restocked_at: null,
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+    products,
+    {copyPrices: true, copyStock: true}
+  );
+  assert.equal(copyPlan.items.length, 1);
+  assert.equal(copyPlan.items[0].product_id, 'p2');
+  assert.equal(copyPlan.items[0].override_price, 18);
+  assert.equal(copyPlan.items[0].allocated_stock, 4);
+  assert.equal(copyPlan.skippedExisting, 1);
+  assert.equal(copyPlan.skippedInactive, 1);
+});
+
+test('mergeProductCategories, findCategoryMatch, and countProductsByCategory deduplicate and count accurately', () => {
+  const products = [
+    {category: 'Boisées', is_active: true},
+    {category: 'boisees', is_active: false},
+    {category: 'Saisonnières', is_active: true},
+    {category: '', is_active: true},
+  ];
+
+  const merged = mergeProductCategories(['Boisées', 'Coffrets'], products);
+  assert.deepEqual(merged, ['Boisées', 'Classiques', 'Coffrets', 'Saisonnières']);
+  assert.equal(findCategoryMatch(merged, 'boisees'), 'Boisées');
+  assert.equal(findCategoryMatch(merged, 'inexistante'), null);
+
+  const counts = countProductsByCategory([
+    {category: 'Boisées', is_active: true},
+    {category: 'Boisées', is_active: false},
+    {category: '', is_active: true},
+  ]);
+  assert.deepEqual(counts.get('Boisées'), {total: 2, active: 1});
+  assert.deepEqual(counts.get('Classiques'), {total: 1, active: 1});
+});
+
+
+
+

@@ -13,7 +13,16 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type {ArgosSettings, Channel, ChannelInput, ChannelType, Product, Sale} from '../../types';
+import type {
+  ArgosSettings,
+  Channel,
+  ChannelInput,
+  ChannelProduct,
+  ChannelProductInput,
+  ChannelType,
+  Product,
+  Sale,
+} from '../../types';
 import type {DataSourceMode} from '../../hooks/useArgosData';
 import {
   formatChannelDateRange,
@@ -33,6 +42,16 @@ interface ChannelsViewProps {
   activeChannelId: string | null;
   loading: boolean;
   products?: Product[];
+  channelProducts?: ChannelProduct[];
+  channelProductsLoading?: boolean;
+  channelProductsError?: string | null;
+  onUpsertChannelProduct?: (
+    input: ChannelProductInput,
+    options?: {product?: Product | null; requireActiveOnCreate?: boolean}
+  ) => Promise<ChannelProduct | null>;
+  onBulkUpsertChannelProducts?: (inputs: ChannelProductInput[]) => Promise<ChannelProduct[]>;
+  onRemoveChannelProduct?: (channelId: string, productId: string) => Promise<number | void>;
+  onAdjustAtelierStock?: (deltas: Map<string, number>) => Promise<void>;
   settings?: ArgosSettings;
   mode?: DataSourceMode;
   onSelectActiveChannel: (channelId: string) => void;
@@ -63,6 +82,13 @@ export function ChannelsView({
   activeChannelId,
   loading,
   products = [],
+  channelProducts = [],
+  channelProductsLoading = false,
+  channelProductsError = null,
+  onUpsertChannelProduct,
+  onBulkUpsertChannelProducts,
+  onRemoveChannelProduct,
+  onAdjustAtelierStock,
   settings,
   mode = 'local',
   onSelectActiveChannel,
@@ -72,7 +98,7 @@ export function ChannelsView({
 }: ChannelsViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('active');
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
@@ -632,7 +658,15 @@ export function ChannelsView({
           <div className="w-full sm:max-w-2xl rounded-t-3xl sm:rounded-2xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#14161b] p-5 sm:p-6 max-h-[90vh] overflow-y-auto">
             <ChannelProductsPanel
               channel={selectedProductsChannel}
+              allChannels={channels}
               products={products}
+              channelProducts={channelProducts}
+              loading={channelProductsLoading}
+              error={channelProductsError}
+              onUpsertChannelProduct={onUpsertChannelProduct}
+              onBulkUpsertChannelProducts={onBulkUpsertChannelProducts}
+              onRemoveChannelProduct={onRemoveChannelProduct}
+              onAdjustAtelierStock={onAdjustAtelierStock}
               settings={settings}
               mode={mode}
               onClose={() => setSelectedProductsChannelId(null)}

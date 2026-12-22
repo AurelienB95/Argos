@@ -1,6 +1,7 @@
 import type {
   ArgosSettings,
   Channel,
+  ChannelProduct,
   Product,
   QueuedSale,
   Sale,
@@ -14,6 +15,8 @@ export const THEME_STORAGE_KEY = 'argos_theme';
 export const LOCAL_PRODUCTS_KEY = 'argos_local_products_v1';
 export const LOCAL_SALES_KEY = 'argos_local_sales_v1';
 export const LOCAL_CHANNELS_KEY = 'argos_local_channels_v1';
+export const LOCAL_CHANNEL_PRODUCTS_KEY = 'argos_local_channel_products_v1';
+export const PRODUCT_CATEGORIES_KEY = 'argos_product_categories_v1';
 export const ACTIVE_CHANNEL_KEY = 'argos_active_channel_v1';
 export const OFFLINE_QUEUE_KEY = 'argos_offline_queue_v1';
 export const SALES_VIEW_MODE_KEY = 'argos_sales_view_mode_v1';
@@ -447,14 +450,156 @@ export function saveActiveChannelId(channelId: string | null): void {
   }
 }
 
-export function resetLocalDemoData(): {products: Product[]; sales: Sale[]; channels: Channel[]} {
+export function buildSeedChannelProducts(): ChannelProduct[] {
+  const createdAt = isoDaysAgo(20, 9);
+  return [
+    {
+      id: 'seed-cp-1',
+      channel_id: 'seed-c-market',
+      product_id: 'seed-p1',
+      is_listed: true,
+      override_price: null,
+      allocated_stock: 6,
+      last_restocked_at: createdAt,
+      created_at: createdAt,
+      updated_at: createdAt,
+    },
+    {
+      id: 'seed-cp-2',
+      channel_id: 'seed-c-market',
+      product_id: 'seed-p2',
+      is_listed: true,
+      override_price: null,
+      allocated_stock: 5,
+      last_restocked_at: createdAt,
+      created_at: createdAt,
+      updated_at: createdAt,
+    },
+    {
+      id: 'seed-cp-3',
+      channel_id: 'seed-c-market',
+      product_id: 'seed-p5',
+      is_listed: true,
+      override_price: 13.0,
+      allocated_stock: 8,
+      last_restocked_at: createdAt,
+      created_at: createdAt,
+      updated_at: createdAt,
+    },
+    {
+      id: 'seed-cp-4',
+      channel_id: 'seed-c-market',
+      product_id: 'seed-p6',
+      is_listed: true,
+      override_price: null,
+      allocated_stock: 2,
+      last_restocked_at: createdAt,
+      created_at: createdAt,
+      updated_at: createdAt,
+    },
+    {
+      id: 'seed-cp-5',
+      channel_id: 'seed-c-consign',
+      product_id: 'seed-p1',
+      is_listed: true,
+      override_price: 25.0,
+      allocated_stock: 4,
+      last_restocked_at: createdAt,
+      created_at: createdAt,
+      updated_at: createdAt,
+    },
+    {
+      id: 'seed-cp-6',
+      channel_id: 'seed-c-consign',
+      product_id: 'seed-p3',
+      is_listed: true,
+      override_price: 23.0,
+      allocated_stock: 3,
+      last_restocked_at: createdAt,
+      created_at: createdAt,
+      updated_at: createdAt,
+    },
+  ];
+}
+
+export function loadLocalChannelProducts(): ChannelProduct[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_CHANNEL_PRODUCTS_KEY);
+    if (!raw) {
+      const seeded = buildSeedChannelProducts();
+      saveLocalChannelProducts(seeded);
+      return seeded;
+    }
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ChannelProduct[]) : buildSeedChannelProducts();
+  } catch {
+    return buildSeedChannelProducts();
+  }
+}
+
+export function saveLocalChannelProducts(items: ChannelProduct[]): void {
+  localStorage.setItem(LOCAL_CHANNEL_PRODUCTS_KEY, JSON.stringify(items));
+}
+
+const DEFAULT_MANAGED_CATEGORIES = [
+  'Boisées',
+  'Coffrets',
+  'Fraîches',
+  'Fruitées',
+  'Gourmandes',
+];
+
+export function loadManagedCategories(): string[] {
+  try {
+    const raw = localStorage.getItem(PRODUCT_CATEGORIES_KEY);
+    if (raw === null) {
+      return [...DEFAULT_MANAGED_CATEGORIES];
+    }
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_MANAGED_CATEGORIES];
+    return parsed
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim())
+      .filter(Boolean);
+  } catch {
+    return [...DEFAULT_MANAGED_CATEGORIES];
+  }
+}
+
+export function saveManagedCategories(categories: string[]): void {
+  try {
+    const seen = new Set<string>();
+    const cleaned: string[] = [];
+    for (const raw of categories) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLocaleLowerCase('fr');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      cleaned.push(trimmed);
+    }
+    cleaned.sort((a, b) => a.localeCompare(b, 'fr'));
+    localStorage.setItem(PRODUCT_CATEGORIES_KEY, JSON.stringify(cleaned));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function resetLocalDemoData(): {
+  products: Product[];
+  sales: Sale[];
+  channels: Channel[];
+  channelProducts: ChannelProduct[];
+} {
   const products = buildSeedProducts();
   const sales = buildSeedSales();
   const channels = buildSeedChannels();
+  const channelProducts = buildSeedChannelProducts();
   saveLocalProducts(products);
   saveLocalSales(sales);
   saveLocalChannels(channels);
-  return {products, sales, channels};
+  saveLocalChannelProducts(channelProducts);
+  return {products, sales, channels, channelProducts};
 }
 
 export function loadOfflineQueue(): QueuedSale[] {

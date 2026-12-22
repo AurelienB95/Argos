@@ -4,15 +4,18 @@ import type {
   ChannelComparisonReport,
   ChannelComparisonRow,
   ChannelLiveStats,
+  ChannelProduct,
   ChannelType,
   DashboardStats,
   DiscountType,
   HourlySalesPoint,
   PaymentMethod,
   PeriodFilter,
+  Product,
   QueuedSale,
   ReconciliationSummary,
   Sale,
+  SaleItem,
   SaleItemInput,
   SumUpDiscrepancy,
   SumUpMatchedFuzzyPair,
@@ -1405,9 +1408,62 @@ export function isValidSupabaseUrl(url: string): boolean {
   }
 }
 
+export const DEFAULT_PRODUCT_CATEGORIES = [
+  'Boisées',
+  'Coffrets',
+  'Fraîches',
+  'Fruitées',
+  'Gourmandes',
+] as const;
+
 export function normalizeProductCategory(category: string): string {
   const trimmed = category.trim();
   return trimmed || 'Classiques';
+}
+
+export function findCategoryMatch(categories: string[], candidate: string): string | null {
+  const target = normalizeSearchText(candidate);
+  if (!target) return null;
+  for (const cat of categories) {
+    if (normalizeSearchText(cat) === target) {
+      return cat;
+    }
+  }
+  return null;
+}
+
+export function mergeProductCategories(
+  managedCategories: string[],
+  products: ReadonlyArray<Pick<Product, 'category'>>
+): string[] {
+  const byKey = new Map<string, string>();
+  const add = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const key = normalizeSearchText(trimmed);
+    if (!byKey.has(key)) {
+      byKey.set(key, trimmed);
+    }
+  };
+  for (const cat of managedCategories) add(cat);
+  for (const product of products) {
+    add(normalizeProductCategory(product.category));
+  }
+  return Array.from(byKey.values()).sort((a, b) => a.localeCompare(b, 'fr'));
+}
+
+export function countProductsByCategory(
+  products: ReadonlyArray<Pick<Product, 'category' | 'is_active'>>
+): Map<string, {total: number; active: number}> {
+  const counts = new Map<string, {total: number; active: number}>();
+  for (const product of products) {
+    const name = normalizeProductCategory(product.category);
+    const current = counts.get(name) ?? {total: 0, active: 0};
+    current.total += 1;
+    if (product.is_active) current.active += 1;
+    counts.set(name, current);
+  }
+  return counts;
 }
 
 const CARD_PAYMENT_ALIASES = new Set([
@@ -1548,3 +1604,576 @@ export function isLikelyNetworkError(err: unknown): boolean {
     message.includes('abort')
   );
 }
+
+export function normalizeSearchText(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+export interface ProductCategoryGroup {
+  category: string;
+  products: Product[];
+}
+
+export function groupProductsByCategory(
+  products: Product[],
+  searchQuery = ''
+): ProductCategoryGroup[] {
+  const normalizedQuery = normalizeSearchText(searchQuery);
+  const groups = new Map<string, Product[]>();
+
+  for (const product of products) {
+    const category = normalizeProductCategory(product.category || '');
+    if (normalizedQuery) {
+      const haystack = normalizeSearchText(
+        `${product.name} ${category} ${product.format || ''} ${product.sumup_sku || ''}`
+      );
+      if (!haystack.includes(normalizedQuery)) {
+        continue;
+      }
+    }
+    const existing = groups.get(category);
+    if (existing) {
+      existing.push(product);
+    } else {
+      groups.set(category, [product]);
+    }
+  }
+
+  return Array.from(groups.entries())
+    .sort(([a], [b]) => a.localeCompare(b, 'fr'))
+    .map(([category, items]) => ({
+      category,
+      products: [...items].sort((a, b) => a.name.localeCompare(b.name, 'fr')),
+    }));
+}
+
+export function getChannelSoldProductIds(
+  sales: Sale[],
+  channelId: string | null | undefined,
+  channels: Channel[]
+): Set<string> {
+  const soldIds = new Set<string>();
+  if (!channelId) return soldIds;
+
+  for (const sale of sales) {
+    const resolved = resolveSaleChannel(sale, channels);
+    if (!resolved || resolved.id !== channelId) continue;
+    for (const item of sale.items) {
+      if (!item.product_id || isDiscountSaleItem(item)) continue;
+      soldIds.add(item.product_id);
+    }
+  }
+
+  return soldIds;
+}
+
+export interface ChannelFilteredProductsResult {
+  products: Product[];
+  assignedIds: Set<string>;
+  soldIds: Set<string>;
+  overridePriceByProductId: Map<string, number>;
+  allocatedStockByProductId: Map<string, number>;
+  channelEligibleCount: number;
+  isRestrictedToChannel: boolean;
+}
+
+export function filterProductsForChannel(
+  products: Product[],
+  channelId: string | null | undefined,
+  channelProducts: ChannelProduct[],
+  sales: Sale[],
+  channels: Channel[],
+  options: {showAll?: boolean} = {}
+): ChannelFilteredProductsResult {
+  const activeProducts = products.filter((p) => p.is_active);
+  const assignedIds = new Set<string>();
+  const overridePriceByProductId = new Map<string, number>();
+  const allocatedStockByProductId = new Map<string, number>();
+
+  if (channelId) {
+    for (const cp of channelProducts) {
+      if (cp.channel_id !== channelId) continue;
+      if (cp.is_listed === false) continue;
+      assignedIds.add(cp.product_id);
+      if (cp.override_price !== null && cp.override_price !== undefined) {
+        const parsed = Number(cp.override_price);
+        if (Number.isFinite(parsed)) {
+          overridePriceByProductId.set(cp.product_id, parsed);
+        }
+      }
+      allocatedStockByProductId.set(cp.product_id, Math.max(0, Number(cp.allocated_stock) || 0));
+    }
+  }
+
+  const soldIds = getChannelSoldProductIds(sales, channelId, channels);
+  const eligibleProducts = channelId
+    ? activeProducts.filter((p) => assignedIds.has(p.id) || soldIds.has(p.id))
+    : activeProducts;
+
+  const isRestrictedToChannel = Boolean(channelId) && !options.showAll;
+
+  return {
+    products: isRestrictedToChannel ? eligibleProducts : activeProducts,
+    assignedIds,
+    soldIds,
+    overridePriceByProductId,
+    allocatedStockByProductId,
+    channelEligibleCount: eligibleProducts.length,
+    isRestrictedToChannel,
+  };
+}
+
+export interface ProductChannelAllocation {
+  channelId: string;
+  channelName: string;
+  channelType: Channel['type'];
+  isActive: boolean;
+  allocatedStock: number;
+  overridePrice: number | null;
+  isListed: boolean;
+}
+
+export interface ProductStockBreakdown {
+  productId: string;
+  atelierStock: number;
+  channelStock: number;
+  activeChannelStock: number;
+  globalStock: number;
+  allocations: ProductChannelAllocation[];
+}
+
+export function makeChannelProductKey(channelId: string, productId: string): string {
+  return `${channelId}::${productId}`;
+}
+
+export function parseChannelProductKey(key: string): {channelId: string; productId: string} | null {
+  const sep = key.indexOf('::');
+  if (sep <= 0 || sep >= key.length - 2) return null;
+  return {
+    channelId: key.slice(0, sep),
+    productId: key.slice(sep + 2),
+  };
+}
+
+export function computeProductStockBreakdown(
+  product: Pick<Product, 'id' | 'stock'>,
+  channelProducts: ChannelProduct[],
+  channels: Channel[]
+): ProductStockBreakdown {
+  const channelById = new Map(channels.map((channel) => [channel.id, channel]));
+  const atelierStock = Math.max(0, Math.round(Number(product.stock) || 0));
+
+  let channelStock = 0;
+  let activeChannelStock = 0;
+  const allocations: ProductChannelAllocation[] = [];
+
+  for (const cp of channelProducts) {
+    if (cp.product_id !== product.id) continue;
+    const channel = channelById.get(cp.channel_id);
+    if (!channel) continue;
+    const allocatedStock = Math.max(0, Math.round(Number(cp.allocated_stock) || 0));
+    channelStock += allocatedStock;
+    if (channel.is_active) {
+      activeChannelStock += allocatedStock;
+    }
+    allocations.push({
+      channelId: channel.id,
+      channelName: channel.name,
+      channelType: channel.type,
+      isActive: channel.is_active,
+      allocatedStock,
+      overridePrice:
+        cp.override_price !== null && cp.override_price !== undefined
+          ? roundCurrency(Number(cp.override_price))
+          : null,
+      isListed: cp.is_listed !== false,
+    });
+  }
+
+  allocations.sort((a, b) => {
+    if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+    if (a.allocatedStock !== b.allocatedStock) return b.allocatedStock - a.allocatedStock;
+    return a.channelName.localeCompare(b.channelName, 'fr');
+  });
+
+  return {
+    productId: product.id,
+    atelierStock,
+    channelStock,
+    activeChannelStock,
+    globalStock: atelierStock + channelStock,
+    allocations,
+  };
+}
+
+export interface ChannelPriceSummary {
+  basePrice: number;
+  effectivePrice: number;
+  hasOverride: boolean;
+  diffAmount: number;
+  diffPercent: number;
+  unitMargin: number;
+  netUnitMargin: number;
+  netMarginRate: number;
+}
+
+export function computeChannelPriceSummary(
+  basePrice: number,
+  overridePrice: number | null | undefined,
+  costPrice: number,
+  commissionRate = 0
+): ChannelPriceSummary {
+  const normalizedBase = roundCurrency(Math.max(0, Number(basePrice) || 0));
+  const hasOverride =
+    overridePrice !== null &&
+    overridePrice !== undefined &&
+    Number.isFinite(Number(overridePrice));
+  const effectivePrice = hasOverride
+    ? roundCurrency(Math.max(0, Number(overridePrice)))
+    : normalizedBase;
+  const normalizedCost = roundCurrency(Math.max(0, Number(costPrice) || 0));
+  const normalizedCommission = Math.max(0, Math.min(100, Number(commissionRate) || 0));
+
+  const diffAmount = roundCurrency(effectivePrice - normalizedBase);
+  const diffPercent =
+    normalizedBase > 0 ? roundCurrency((diffAmount / normalizedBase) * 100) : 0;
+  const unitMargin = roundCurrency(effectivePrice - normalizedCost);
+  const commissionAmount = roundCurrency(effectivePrice * (normalizedCommission / 100));
+  const netUnitMargin = roundCurrency(unitMargin - commissionAmount);
+  const netMarginRate =
+    effectivePrice > 0 ? roundCurrency((netUnitMargin / effectivePrice) * 100) : 0;
+
+  return {
+    basePrice: normalizedBase,
+    effectivePrice,
+    hasOverride: hasOverride && Math.abs(diffAmount) >= 0.001,
+    diffAmount,
+    diffPercent,
+    unitMargin,
+    netUnitMargin,
+    netMarginRate,
+  };
+}
+
+export interface StockTransferAdjustment {
+  nextAtelierStock: number;
+  nextAllocatedStock: number;
+  deltaToChannel: number;
+  atelierDelta: number;
+  shortAtelier: boolean;
+}
+
+export function computeTransferStockAdjustment(
+  atelierStock: number,
+  currentAllocatedStock: number,
+  targetAllocatedStock: number
+): StockTransferAdjustment {
+  const safeAtelier = Math.max(0, Math.round(Number(atelierStock) || 0));
+  const safeCurrent = Math.max(0, Math.round(Number(currentAllocatedStock) || 0));
+  const safeTarget = Math.max(0, Math.round(Number(targetAllocatedStock) || 0));
+  const deltaToChannel = safeTarget - safeCurrent;
+
+  if (deltaToChannel > 0) {
+    const takenFromAtelier = Math.min(safeAtelier, deltaToChannel);
+    return {
+      nextAtelierStock: safeAtelier - takenFromAtelier,
+      nextAllocatedStock: safeTarget,
+      deltaToChannel,
+      atelierDelta: -takenFromAtelier,
+      shortAtelier: deltaToChannel > safeAtelier,
+    };
+  }
+
+  const returnedToAtelier = Math.abs(deltaToChannel);
+  return {
+    nextAtelierStock: safeAtelier + returnedToAtelier,
+    nextAllocatedStock: safeTarget,
+    deltaToChannel,
+    atelierDelta: returnedToAtelier,
+    shortAtelier: false,
+  };
+}
+
+export interface StockWarningEntry {
+  productId: string;
+  productName: string;
+  pool: 'channel' | 'atelier';
+  available: number;
+  requested: number;
+}
+
+export interface SaleStockPlan {
+  channelDeltas: Map<string, number>;
+  atelierDeltas: Map<string, number>;
+  warnings: StockWarningEntry[];
+}
+
+function accumulateSaleStockIntoPlan(
+  items: ReadonlyArray<Pick<SaleItem, 'product_id' | 'product_name' | 'quantity' | 'unit_price'>>,
+  channelId: string | null | undefined,
+  channelProducts: ChannelProduct[],
+  direction: 1 | -1,
+  channelDeltas: Map<string, number>,
+  atelierDeltas: Map<string, number>
+): void {
+  const assignedLookup = new Map<string, ChannelProduct>();
+  if (channelId) {
+    for (const cp of channelProducts) {
+      if (cp.channel_id === channelId && cp.is_listed !== false) {
+        assignedLookup.set(cp.product_id, cp);
+      }
+    }
+  }
+
+  for (const item of items) {
+    if (!item.product_id || isDiscountSaleItem(item)) continue;
+    const qty = Math.max(0, Math.round(Number(item.quantity) || 0));
+    if (qty <= 0) continue;
+    const signed = qty * direction;
+
+    if (channelId && assignedLookup.has(item.product_id)) {
+      const key = makeChannelProductKey(channelId, item.product_id);
+      const next = (channelDeltas.get(key) ?? 0) + signed;
+      if (next === 0) {
+        channelDeltas.delete(key);
+      } else {
+        channelDeltas.set(key, next);
+      }
+    } else {
+      const next = (atelierDeltas.get(item.product_id) ?? 0) + signed;
+      if (next === 0) {
+        atelierDeltas.delete(item.product_id);
+      } else {
+        atelierDeltas.set(item.product_id, next);
+      }
+    }
+  }
+}
+
+export function computeSaleStockPlan(
+  items: ReadonlyArray<Pick<SaleItem, 'product_id' | 'product_name' | 'quantity' | 'unit_price'>>,
+  channelId: string | null | undefined,
+  products: Product[],
+  channelProducts: ChannelProduct[]
+): SaleStockPlan {
+  const channelDeltas = new Map<string, number>();
+  const atelierDeltas = new Map<string, number>();
+  accumulateSaleStockIntoPlan(items, channelId, channelProducts, 1, channelDeltas, atelierDeltas);
+
+  const productById = new Map(products.map((p) => [p.id, p]));
+  const cpByKey = new Map(
+    channelProducts.map((cp) => [makeChannelProductKey(cp.channel_id, cp.product_id), cp])
+  );
+  const warnings: StockWarningEntry[] = [];
+
+  for (const [key, qty] of Array.from(channelDeltas.entries())) {
+    if (qty <= 0) continue;
+    const parsed = parseChannelProductKey(key);
+    const cp = cpByKey.get(key);
+    if (!parsed || !cp) continue;
+    const available = Math.max(0, Math.round(Number(cp.allocated_stock) || 0));
+    if (qty > available) {
+      warnings.push({
+        productId: parsed.productId,
+        productName: productById.get(parsed.productId)?.name ?? 'Article',
+        pool: 'channel',
+        available,
+        requested: qty,
+      });
+    }
+  }
+
+  for (const [productId, qty] of Array.from(atelierDeltas.entries())) {
+    if (qty <= 0) continue;
+    const product = productById.get(productId);
+    if (!product) continue;
+    const available = Math.max(0, Math.round(Number(product.stock) || 0));
+    if (qty > available) {
+      warnings.push({
+        productId,
+        productName: product.name,
+        pool: 'atelier',
+        available,
+        requested: qty,
+      });
+    }
+  }
+
+  return {channelDeltas, atelierDeltas, warnings};
+}
+
+export function computeEditSaleStockPlan(
+  previousSale: Pick<Sale, 'channel_id' | 'items'>,
+  nextChannelId: string | null | undefined,
+  nextItems: ReadonlyArray<Pick<SaleItem, 'product_id' | 'product_name' | 'quantity' | 'unit_price'>>,
+  channelProducts: ChannelProduct[]
+): {channelDeltas: Map<string, number>; atelierDeltas: Map<string, number>} {
+  const channelDeltas = new Map<string, number>();
+  const atelierDeltas = new Map<string, number>();
+
+  // Restore previous sale quantities into its original pool
+  accumulateSaleStockIntoPlan(
+    previousSale.items,
+    previousSale.channel_id ?? null,
+    channelProducts,
+    -1,
+    channelDeltas,
+    atelierDeltas
+  );
+
+  // Consume next sale quantities from the new pool
+  accumulateSaleStockIntoPlan(
+    nextItems,
+    nextChannelId ?? null,
+    channelProducts,
+    1,
+    channelDeltas,
+    atelierDeltas
+  );
+
+  return {channelDeltas, atelierDeltas};
+}
+
+export function validateActiveSaleItems(
+  items: ReadonlyArray<Pick<SaleItem, 'product_id' | 'product_name' | 'unit_price'>>,
+  products: Product[]
+): Array<{productId: string; productName: string}> {
+  const productById = new Map(products.map((p) => [p.id, p]));
+  const invalid: Array<{productId: string; productName: string}> = [];
+  const seen = new Set<string>();
+
+  for (const item of items) {
+    if (!item.product_id || isDiscountSaleItem(item)) continue;
+    if (seen.has(item.product_id)) continue;
+    const found = productById.get(item.product_id);
+    if (!found || !found.is_active) {
+      seen.add(item.product_id);
+      invalid.push({
+        productId: item.product_id,
+        productName: found?.name ?? item.product_name ?? 'Article',
+      });
+    }
+  }
+  return invalid;
+}
+
+export function getActiveChannelsWithProduct(
+  productId: string,
+  channelProducts: ChannelProduct[],
+  channels: Channel[]
+): Array<{
+  channelId: string;
+  channelName: string;
+  allocatedStock: number;
+  overridePrice: number | null;
+}> {
+  const activeChannelById = new Map(
+    channels.filter((channel) => channel.is_active).map((channel) => [channel.id, channel])
+  );
+  const result: Array<{
+    channelId: string;
+    channelName: string;
+    allocatedStock: number;
+    overridePrice: number | null;
+  }> = [];
+
+  for (const cp of channelProducts) {
+    if (cp.product_id !== productId || cp.is_listed === false) continue;
+    const channel = activeChannelById.get(cp.channel_id);
+    if (!channel) continue;
+    result.push({
+      channelId: channel.id,
+      channelName: channel.name,
+      allocatedStock: Math.max(0, Math.round(Number(cp.allocated_stock) || 0)),
+      overridePrice:
+        cp.override_price !== null && cp.override_price !== undefined
+          ? roundCurrency(Number(cp.override_price))
+          : null,
+    });
+  }
+
+  return result.sort((a, b) => a.channelName.localeCompare(b.channelName, 'fr'));
+}
+
+export function buildCategoryAssignBatch(
+  categoryProducts: Product[],
+  existingChannelProducts: ChannelProduct[],
+  channelId: string
+): Product[] {
+  const existingIds = new Set(
+    existingChannelProducts
+      .filter((cp) => cp.channel_id === channelId)
+      .map((cp) => cp.product_id)
+  );
+  return categoryProducts.filter((product) => product.is_active && !existingIds.has(product.id));
+}
+
+export interface CopyChannelProductsPlan {
+  items: Array<{
+    channel_id: string;
+    product_id: string;
+    is_listed: boolean;
+    override_price: number | null;
+    allocated_stock: number;
+    last_restocked_at: string | null;
+  }>;
+  skippedExisting: number;
+  skippedInactive: number;
+}
+
+export function buildCopyChannelProductsPlan(
+  sourceChannelId: string,
+  targetChannelId: string,
+  allChannelProducts: ChannelProduct[],
+  products: Product[],
+  options: {copyPrices: boolean; copyStock: boolean}
+): CopyChannelProductsPlan {
+  if (!sourceChannelId || !targetChannelId || sourceChannelId === targetChannelId) {
+    return {items: [], skippedExisting: 0, skippedInactive: 0};
+  }
+
+  const productById = new Map(products.map((product) => [product.id, product]));
+  const existingTargetIds = new Set(
+    allChannelProducts
+      .filter((cp) => cp.channel_id === targetChannelId)
+      .map((cp) => cp.product_id)
+  );
+
+  const items: CopyChannelProductsPlan['items'] = [];
+  let skippedExisting = 0;
+  let skippedInactive = 0;
+  const nowIso = new Date().toISOString();
+
+  for (const cp of allChannelProducts) {
+    if (cp.channel_id !== sourceChannelId || cp.is_listed === false) continue;
+    const product = productById.get(cp.product_id);
+    if (!product || !product.is_active) {
+      skippedInactive += 1;
+      continue;
+    }
+    if (existingTargetIds.has(cp.product_id)) {
+      skippedExisting += 1;
+      continue;
+    }
+    const desiredStock = options.copyStock
+      ? Math.max(0, Math.round(Number(cp.allocated_stock) || 0))
+      : 0;
+    items.push({
+      channel_id: targetChannelId,
+      product_id: cp.product_id,
+      is_listed: true,
+      override_price: options.copyPrices ? cp.override_price : null,
+      allocated_stock: desiredStock,
+      last_restocked_at: desiredStock > 0 ? nowIso : null,
+    });
+  }
+
+  return {items, skippedExisting, skippedInactive};
+}
+
+
+

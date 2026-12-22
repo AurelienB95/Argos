@@ -5,6 +5,7 @@ import type {TabId} from './types';
 import {useSettings} from './hooks/useSettings';
 import {useTheme} from './hooks/useTheme';
 import {useArgosData} from './hooks/useArgosData';
+import {useChannelProducts} from './hooks/useChannelProducts';
 import {useSumUpSync} from './hooks/useSumUpSync';
 import {AppShell} from './components/layout/AppShell';
 import {OfflineBanner} from './components/layout/OfflineBanner';
@@ -76,6 +77,27 @@ export default function App() {
   });
   const {settings, updateSettings} = useSettings();
   const {theme, setTheme, toggleTheme} = useTheme();
+  const supabaseClient = isSupabaseConfigured(settings) ? getSupabaseClient(settings) : null;
+  const usingSupabase = Boolean(supabaseClient);
+  const [authReady, setAuthReady] = useState(!supabaseClient);
+  const [isArgosAuthenticated, setIsArgosAuthenticated] = useState(!supabaseClient);
+
+  const {
+    channelProducts,
+    loading: channelProductsLoading,
+    error: channelProductsError,
+    reload: reloadChannelProducts,
+    upsertChannelProduct,
+    bulkUpsertChannelProducts,
+    removeChannelProduct,
+    applyChannelStockDeltas,
+    returnProductStockToAtelier,
+  } = useChannelProducts({
+    settings,
+    enabled: usingSupabase && isArgosAuthenticated,
+    localMode: !usingSupabase,
+  });
+
   const {
     mode,
     products,
@@ -97,13 +119,19 @@ export default function App() {
     addProduct,
     editProduct,
     removeProduct,
+    reassignProductCategory,
+    adjustAtelierStock,
     addSale,
     editSale,
     removeSale,
     updateSalePaymentMethod,
     linkSaleSumUpId,
     restoreDemoData,
-  } = useArgosData(settings);
+  } = useArgosData(settings, {
+    channelProducts,
+    onApplyChannelStockDeltas: applyChannelStockDeltas,
+    onReloadChannelProducts: reloadChannelProducts,
+  });
 
   const sumup = useSumUpSync({
     settings,
@@ -115,10 +143,6 @@ export default function App() {
     onUpdateSalePaymentMethod: updateSalePaymentMethod,
     onLinkSaleSumUpId: linkSaleSumUpId,
   });
-
-  const supabaseClient = isSupabaseConfigured(settings) ? getSupabaseClient(settings) : null;
-  const [authReady, setAuthReady] = useState(!supabaseClient);
-  const [isArgosAuthenticated, setIsArgosAuthenticated] = useState(!supabaseClient);
 
   useEffect(() => {
     if (!supabaseClient) {
@@ -213,6 +237,7 @@ export default function App() {
             products={products}
             sales={sales}
             channels={channels}
+            channelProducts={channelProducts}
             activeChannelId={activeChannelId}
             onSelectChannel={setActiveChannelId}
             onAddChannel={addChannel}
@@ -243,10 +268,14 @@ export default function App() {
         {activeTab === 'products' && (
           <ProductsView
             products={products}
+            channels={channels}
+            channelProducts={channelProducts}
             loading={loading}
             onAddProduct={addProduct}
             onEditProduct={editProduct}
             onDeleteProduct={removeProduct}
+            onReassignCategory={reassignProductCategory}
+            onReturnProductStockToAtelier={returnProductStockToAtelier}
           />
         )}
 
@@ -257,6 +286,13 @@ export default function App() {
             activeChannelId={activeChannelId}
             loading={loading}
             products={products}
+            channelProducts={channelProducts}
+            channelProductsLoading={channelProductsLoading}
+            channelProductsError={channelProductsError}
+            onUpsertChannelProduct={upsertChannelProduct}
+            onBulkUpsertChannelProducts={bulkUpsertChannelProducts}
+            onRemoveChannelProduct={removeChannelProduct}
+            onAdjustAtelierStock={adjustAtelierStock}
             settings={settings}
             mode={mode}
             onSelectActiveChannel={setActiveChannelId}

@@ -518,7 +518,8 @@ export async function fetchSales(
 export async function createSale(
   client: SupabaseClient,
   payload: NewSalePayload,
-  currentProducts: Product[]
+  currentProducts: Product[],
+  options?: {skipProductStockUpdate?: boolean}
 ): Promise<Sale> {
   const totalAmount = roundCurrency(
     payload.items.reduce((acc, item) => acc + item.unit_price * item.quantity, 0)
@@ -728,13 +729,15 @@ export async function createSale(
       payment_method: normalizeSaleItemPaymentMethod(item.payment_method) ?? itemPaymentMethod,
     }));
 
-    // Best-effort stock decrement for linked products
-    for (const item of payload.items) {
-      if (!item.product_id) continue;
-      const matching = currentProducts.find((p) => p.id === item.product_id);
-      if (!matching) continue;
-      const nextStock = Math.max(0, matching.stock - item.quantity);
-      await client.from('products').update({stock: nextStock}).eq('id', item.product_id);
+    // Best-effort stock decrement for linked products when not delegated to channel-aware stock adapter
+    if (!options?.skipProductStockUpdate) {
+      for (const item of payload.items) {
+        if (!item.product_id) continue;
+        const matching = currentProducts.find((p) => p.id === item.product_id);
+        if (!matching) continue;
+        const nextStock = Math.max(0, matching.stock - item.quantity);
+        await client.from('products').update({stock: nextStock}).eq('id', item.product_id);
+      }
     }
   }
 
@@ -836,7 +839,8 @@ export async function updateSale(
   id: string,
   payload: UpdateSalePayload,
   previousSale: Sale,
-  currentProducts: Product[]
+  currentProducts: Product[],
+  options?: {skipProductStockUpdate?: boolean}
 ): Promise<Sale> {
   const totalAmount = roundCurrency(
     payload.items.reduce((acc, item) => acc + item.unit_price * item.quantity, 0)
@@ -984,13 +988,15 @@ export async function updateSale(
     }));
   }
 
-  // Best-effort stock delta update for linked products
-  const deltas = computeSaleStockDeltas(previousSale.items, payload.items);
-  for (const [productId, consumedDelta] of Array.from(deltas.entries())) {
-    const matching = currentProducts.find((p) => p.id === productId);
-    if (!matching) continue;
-    const nextStock = Math.max(0, matching.stock - consumedDelta);
-    await client.from('products').update({stock: nextStock}).eq('id', productId);
+  // Best-effort stock delta update for linked products when not delegated to channel-aware stock adapter
+  if (!options?.skipProductStockUpdate) {
+    const deltas = computeSaleStockDeltas(previousSale.items, payload.items);
+    for (const [productId, consumedDelta] of Array.from(deltas.entries())) {
+      const matching = currentProducts.find((p) => p.id === productId);
+      if (!matching) continue;
+      const nextStock = Math.max(0, matching.stock - consumedDelta);
+      await client.from('products').update({stock: nextStock}).eq('id', productId);
+    }
   }
 
   return {
@@ -1066,15 +1072,30 @@ create table if not exists public.sale_items (
   payment_method text check (payment_method in ('cb', 'especes'))
 );
 
+create table if not exists public.channel_products (
+  id uuid primary key default gen_random_uuid(),
+  channel_id uuid not null references public.channels(id) on delete cascade,
+  product_id uuid not null references public.products(id) on delete cascade,
+  is_listed boolean not null default true,
+  override_price numeric(10,2),
+  allocated_stock integer not null default 0,
+  last_restocked_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (channel_id, product_id)
+);
+
 -- Politiques RLS simples (usage personnel avec clé anon — adaptez si multi-utilisateurs)
 alter table public.products enable row level security;
 alter table public.channels enable row level security;
+alter table public.channel_products enable row level security;
 alter table public.consignment_items enable row level security;
 alter table public.sales enable row level security;
 alter table public.sale_items enable row level security;
 
 create policy "argos_products_all" on public.products for all using (true) with check (true);
 create policy "argos_channels_all" on public.channels for all using (true) with check (true);
+create policy "argos_channel_products_all" on public.channel_products for all using (true) with check (true);
 create policy "argos_consignment_items_all" on public.consignment_items for all using (true) with check (true);
 create policy "argos_sales_all" on public.sales for all using (true) with check (true);
 create policy "argos_sale_items_all" on public.sale_items for all using (true) with check (true);`;

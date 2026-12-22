@@ -1,19 +1,30 @@
 import {type FormEvent, useEffect, useMemo, useState} from 'react';
-import {Check, ChevronDown, Pencil, Plus, Search, Trash2, X} from 'lucide-react';
-import type {Product, ProductInput} from '../../types';
+import {AlertTriangle, Check, ChevronDown, Pencil, Plus, Search, Tag, Trash2, X} from 'lucide-react';
+import type {Channel, ChannelProduct, Product, ProductInput} from '../../types';
+import {loadManagedCategories, saveManagedCategories} from '../../services/storage';
 import {
   calculateUnitMargin,
+  computeProductStockBreakdown,
+  findCategoryMatch,
   formatCurrency,
   formatPercent,
+  getActiveChannelsWithProduct,
+  mergeProductCategories,
   normalizeProductCategory,
+  normalizeSearchText,
 } from '../../utils/analytics';
+import {CategoriesManagerModal} from './CategoriesManagerModal';
 
 interface ProductsViewProps {
   products: Product[];
+  channels?: Channel[];
+  channelProducts?: ChannelProduct[];
   loading: boolean;
   onAddProduct: (input: ProductInput) => Promise<Product>;
   onEditProduct: (id: string, input: Partial<ProductInput>) => Promise<Product>;
   onDeleteProduct: (id: string) => Promise<void>;
+  onReassignCategory?: (fromCategory: string, toCategory: string) => Promise<number>;
+  onReturnProductStockToAtelier?: (productId: string) => Promise<number>;
 }
 
 const DEFAULT_FORM: ProductInput = {
@@ -26,18 +37,27 @@ const DEFAULT_FORM: ProductInput = {
   is_active: true,
 };
 
-type StatusFilter = 'all' | 'active' | 'inactive';
+type StatusFilter = 'all' | 'active' | 'inactive' | 'low';
 
 export function ProductsView({
   products,
+  channels = [],
+  channelProducts = [],
   loading,
   onAddProduct,
   onEditProduct,
   onDeleteProduct,
+  onReassignCategory,
+  onReturnProductStockToAtelier,
 }: ProductsViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+
+  const [managedCategories, setManagedCategories] = useState<string[]>(() =>
+    loadManagedCategories()
+  );
+  const [isCategoriesModalOpen, setIsCategoriesModalOpen] = useState(false);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -58,20 +78,94 @@ export function ProductsView({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isModalOpen]);
 
-  const categories = useMemo(() => {
-    const set = new Set<string>(['Boisées', 'Fraîches', 'Fruitées', 'Gourmandes', 'Coffrets']);
-    products.forEach((p) => {
-      if (p.category) set.add(p.category);
+  const categories = useMemo(
+    () => mergeProductCategories(managedCategories, products),
+    [managedCategories, products]
+  );
+
+  function persistCategories(next: string[]) {
+    const byKey = new Map<string, string>();
+    for (const raw of next) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const key = normalizeSearchText(trimmed);
+      if (!byKey.has(key)) byKey.set(key, trimmed);
+    }
+    const cleaned = Array.from(byKey.values()).sort((a, b) => a.localeCompare(b, 'fr'));
+    setManagedCategories(cleaned);
+    saveManagedCategories(cleaned);
+  }
+
+  function handleAddCategory(name: string) {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    if (findCategoryMatch(categories, trimmed)) return;
+    persistCategories([...managedCategories, trimmed]);
+  }
+
+  async function handleRenameOrMergeCategory(fromName: string, toName: string) {
+    const normalizedTo = normalizeProductCategory(toName);
+    const fromKey = normalizeSearchText(fromName);
+    const toKey = normalizeSearchText(normalizedTo);
+
+    if (onReassignCategory) {
+      await onReassignCategory(fromName, normalizedTo);
+    }
+
+    const next = managedCategories.filter((cat) => {
+      const key = normalizeSearchText(cat);
+      return key !== fromKey && key !== toKey;
     });
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'));
-  }, [products]);
+    next.push(normalizedTo);
+    persistCategories(next);
+
+    if (categoryFilter !== 'all' && normalizeSearchText(categoryFilter) === fromKey) {
+      setCategoryFilter(normalizedTo);
+    }
+  }
+
+  async function handleDeleteCategory(name: string, reassignTo?: string) {
+    const targetKey = normalizeSearchText(name);
+    if (reassignTo && onReassignCategory) {
+      await onReassignCategory(name, normalizeProductCategory(reassignTo));
+    }
+
+    const next = managedCategories.filter((cat) => normalizeSearchText(cat) !== targetKey);
+    if (reassignTo) {
+      const normalizedReassign = normalizeProductCategory(reassignTo);
+      if (!findCategoryMatch(next, normalizedReassign)) {
+        next.push(normalizedReassign);
+      }
+    }
+    persistCategories(next);
+
+    if (categoryFilter !== 'all' && normalizeSearchText(categoryFilter) === targetKey) {
+      setCategoryFilter('all');
+    }
+  }
+
+  const stockBreakdownByProductId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeProductStockBreakdown>>();
+    for (const product of products) {
+      map.set(product.id, computeProductStockBreakdown(product, channelProducts, channels));
+    }
+    return map;
+  }, [products, channelProducts, channels]);
 
   const filteredProducts = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     return products.filter((product) => {
+      const breakdown = stockBreakdownByProductId.get(product.id);
+      const globalStock = breakdown?.globalStock ?? product.stock;
       if (statusFilter === 'active' && !product.is_active) return false;
       if (statusFilter === 'inactive' && product.is_active) return false;
-      if (categoryFilter !== 'all' && product.category !== categoryFilter) return false;
+      if (statusFilter === 'low' && (!product.is_active || globalStock > 5)) return false;
+      if (
+        categoryFilter !== 'all' &&
+        normalizeProductCategory(product.category) !== categoryFilter
+      ) {
+        return false;
+      }
       if (
         query &&
         !product.name.toLowerCase().includes(query) &&
@@ -82,16 +176,44 @@ export function ProductsView({
       }
       return true;
     });
-  }, [products, searchQuery, categoryFilter, statusFilter]);
+  }, [products, searchQuery, categoryFilter, statusFilter, stockBreakdownByProductId]);
 
   const activeCount = products.filter((p) => p.is_active).length;
-  const lowStockCount = products.filter((p) => p.is_active && p.stock <= 5).length;
+  const totalGlobalStock = useMemo(
+    () =>
+      products.reduce((sum, p) => {
+        const b = stockBreakdownByProductId.get(p.id);
+        return sum + (b?.globalStock ?? p.stock);
+      }, 0),
+    [products, stockBreakdownByProductId]
+  );
+  const lowStockCount = products.filter((p) => {
+    if (!p.is_active) return false;
+    const b = stockBreakdownByProductId.get(p.id);
+    return (b?.globalStock ?? p.stock) <= 5;
+  }).length;
+
+  const editingBreakdown = editingProduct
+    ? stockBreakdownByProductId.get(editingProduct.id) ?? null
+    : null;
+  const editingActiveChannels = useMemo(
+    () =>
+      editingProduct
+        ? getActiveChannelsWithProduct(editingProduct.id, channelProducts, channels)
+        : [],
+    [editingProduct, channelProducts, channels]
+  );
+  const isDeactivatingEditingProduct = Boolean(editingProduct?.is_active && !form.is_active);
+  const totalChannelStockToReturn = editingBreakdown?.channelStock ?? 0;
 
   const previewMargin = calculateUnitMargin(form.sale_price, form.cost_price);
 
   function openCreateModal() {
     setEditingProduct(null);
-    setForm({...DEFAULT_FORM});
+    setForm({
+      ...DEFAULT_FORM,
+      category: categories[0] ?? 'Classiques',
+    });
     setFormError(null);
     setIsModalOpen(true);
   }
@@ -141,8 +263,22 @@ export function ProductsView({
         format: form.format.trim(),
       };
       if (editingProduct) {
-        await onEditProduct(editingProduct.id, payload);
-        setFeedback(`« ${payload.name} » mis à jour.`);
+        let returnedFromChannels = 0;
+        if (editingProduct.is_active && !payload.is_active && onReturnProductStockToAtelier) {
+          returnedFromChannels = await onReturnProductStockToAtelier(editingProduct.id);
+        }
+        const finalPayload: ProductInput =
+          returnedFromChannels > 0
+            ? {...payload, stock: Math.max(0, Math.round(payload.stock) + returnedFromChannels)}
+            : payload;
+        await onEditProduct(editingProduct.id, finalPayload);
+        if (returnedFromChannels > 0) {
+          setFeedback(
+            `« ${finalPayload.name} » désactivé (${returnedFromChannels} unité${returnedFromChannels > 1 ? 's' : ''} remise${returnedFromChannels > 1 ? 's' : ''} en stock atelier · liaisons canaux conservées).`
+          );
+        } else {
+          setFeedback(`« ${finalPayload.name} » mis à jour.`);
+        }
       } else {
         await onAddProduct(payload);
         setFeedback(`« ${payload.name} » ajouté au catalogue.`);
@@ -178,6 +314,10 @@ export function ProductsView({
             {products.length} référence{products.length > 1 ? 's' : ''}
             <span aria-hidden="true"> · </span>
             {activeCount} active{activeCount > 1 ? 's' : ''}
+            <span aria-hidden="true"> · </span>
+            <span className="font-medium text-stone-800 dark:text-stone-200">
+              {totalGlobalStock} unité{totalGlobalStock > 1 ? 's' : ''} en stock global
+            </span>
             {lowStockCount > 0 && (
               <>
                 <span aria-hidden="true"> · </span>
@@ -189,14 +329,25 @@ export function ProductsView({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl bg-amber-500 text-stone-950 text-sm font-semibold hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          <span>Ajouter un produit</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsCategoriesModalOpen(true)}
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#14161b] text-stone-800 dark:text-stone-100 text-sm font-medium hover:bg-stone-50 dark:hover:bg-white/[0.05] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Tag className="h-4 w-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            <span>Catégories</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl bg-amber-500 text-stone-950 text-sm font-semibold hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>Ajouter un produit</span>
+          </button>
+        </div>
       </div>
 
       {feedback && (
@@ -236,13 +387,24 @@ export function ProductsView({
             aria-hidden="true"
           />
           <input
-            type="search"
+            type="text"
+            inputMode="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Rechercher par nom, catégorie ou format..."
             aria-label="Rechercher un produit"
-            className="w-full min-h-[44px] pl-10 pr-4 rounded-xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#14161b] text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+            className="w-full min-h-[44px] pl-10 pr-10 rounded-xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#14161b] text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Effacer la recherche"
+              className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
         </div>
 
         <div className="relative shrink-0">
@@ -275,6 +437,7 @@ export function ProductsView({
               {id: 'all', label: 'Tous'},
               {id: 'active', label: 'Actifs'},
               {id: 'inactive', label: 'Inactifs'},
+              {id: 'low', label: 'Stock bas'},
             ] as const
           ).map((option) => {
             const active = statusFilter === option.id;
@@ -323,7 +486,7 @@ export function ProductsView({
                     <th className="py-3.5 px-4 text-right">Coût</th>
                     <th className="py-3.5 px-4 text-right">Prix vente</th>
                     <th className="py-3.5 px-4 text-right">Marge unitaire</th>
-                    <th className="py-3.5 px-4 text-right">Stock</th>
+                    <th className="py-3.5 px-4 text-right">Stock global</th>
                     <th className="py-3.5 px-4">Statut</th>
                     <th className="py-3.5 pl-4 pr-6 text-right">Actions</th>
                   </tr>
@@ -332,6 +495,12 @@ export function ProductsView({
                   {filteredProducts.map((product) => {
                     const margin = calculateUnitMargin(product.sale_price, product.cost_price);
                     const isConfirming = confirmDeleteId === product.id;
+                    const breakdown = stockBreakdownByProductId.get(product.id);
+                    const globalStock = breakdown?.globalStock ?? product.stock;
+                    const atelierStock = breakdown?.atelierStock ?? product.stock;
+                    const channelStock = breakdown?.channelStock ?? 0;
+                    const activeAllocations =
+                      breakdown?.allocations.filter((a) => a.allocatedStock > 0) ?? [];
                     return (
                       <tr
                         key={product.id}
@@ -345,6 +514,13 @@ export function ProductsView({
                             {product.category}
                             {product.format ? ` · ${product.format}` : ''}
                           </p>
+                          {activeAllocations.length > 0 && (
+                            <p className="mt-1 text-[11px] text-stone-500 dark:text-stone-400 tabular-nums">
+                              {activeAllocations
+                                .map((a) => `${a.channelName} : ${a.allocatedStock}`)
+                                .join(' · ')}
+                            </p>
+                          )}
                         </td>
                         <td className="py-4 px-4 text-right font-mono tabular-nums text-stone-600 dark:text-stone-400">
                           {formatCurrency(product.cost_price)}
@@ -366,14 +542,20 @@ export function ProductsView({
                             {formatPercent(margin.rate)}
                           </span>
                         </td>
-                        <td
-                          className={`py-4 px-4 text-right font-mono tabular-nums ${
-                            product.is_active && product.stock <= 5
-                              ? 'text-amber-700 dark:text-amber-400 font-medium'
-                              : 'text-stone-700 dark:text-stone-300'
-                          }`}
-                        >
-                          {product.stock}
+                        <td className="py-4 px-4 text-right font-mono tabular-nums">
+                          <span
+                            className={`font-semibold ${
+                              product.is_active && globalStock <= 5
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-stone-900 dark:text-stone-100'
+                            }`}
+                          >
+                            {globalStock}
+                          </span>
+                          <span className="block text-[11px] font-sans text-stone-500 dark:text-stone-400 whitespace-nowrap">
+                            Atelier {atelierStock}
+                            {channelStock > 0 ? ` · Canaux ${channelStock}` : ''}
+                          </span>
                         </td>
                         <td className="py-4 px-4 text-xs text-stone-600 dark:text-stone-400">
                           {product.is_active ? 'Actif' : 'Inactif'}
@@ -429,6 +611,12 @@ export function ProductsView({
               {filteredProducts.map((product) => {
                 const margin = calculateUnitMargin(product.sale_price, product.cost_price);
                 const isConfirming = confirmDeleteId === product.id;
+                const breakdown = stockBreakdownByProductId.get(product.id);
+                const globalStock = breakdown?.globalStock ?? product.stock;
+                const atelierStock = breakdown?.atelierStock ?? product.stock;
+                const channelStock = breakdown?.channelStock ?? 0;
+                const activeAllocations =
+                  breakdown?.allocations.filter((a) => a.allocatedStock > 0) ?? [];
                 return (
                   <div key={product.id} className="p-4 space-y-3">
                     <div className="flex items-start justify-between gap-3">
@@ -448,7 +636,7 @@ export function ProductsView({
                       </p>
                     </div>
 
-                    <div className="flex items-center justify-between gap-4 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="text-stone-600 dark:text-stone-400 font-mono tabular-nums">
                         Coût {formatCurrency(product.cost_price)}
                         <span aria-hidden="true"> · </span>
@@ -464,14 +652,27 @@ export function ProductsView({
                       </div>
                       <span
                         className={`font-mono tabular-nums shrink-0 ${
-                          product.is_active && product.stock <= 5
-                            ? 'text-amber-700 dark:text-amber-400 font-medium'
-                            : 'text-stone-600 dark:text-stone-300'
+                          product.is_active && globalStock <= 5
+                            ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                            : 'text-stone-800 dark:text-stone-100 font-medium'
                         }`}
                       >
-                        Stock {product.stock}
+                        Global {globalStock}
+                        <span className="font-sans font-normal text-stone-500 dark:text-stone-400">
+                          {' '}
+                          (Atelier {atelierStock}
+                          {channelStock > 0 ? ` · Canaux ${channelStock}` : ''})
+                        </span>
                       </span>
                     </div>
+
+                    {activeAllocations.length > 0 && (
+                      <p className="text-[11px] text-stone-500 dark:text-stone-400 tabular-nums">
+                        {activeAllocations
+                          .map((a) => `${a.channelName} : ${a.allocatedStock}`)
+                          .join(' · ')}
+                      </p>
+                    )}
 
                     <div className="flex items-center justify-end gap-2 pt-1">
                       {isConfirming ? (
@@ -653,7 +854,7 @@ export function ProductsView({
                     htmlFor="product-stock"
                     className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5"
                   >
-                    Stock
+                    Stock atelier
                   </label>
                   <input
                     id="product-stock"
@@ -668,6 +869,41 @@ export function ProductsView({
                   />
                 </div>
               </div>
+
+              {editingProduct && editingBreakdown && editingBreakdown.allocations.length > 0 && (
+                <div className="rounded-xl border border-stone-200 dark:border-white/[0.08] bg-stone-50 dark:bg-white/[0.03] p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-stone-700 dark:text-stone-200">
+                      Répartition par canal
+                    </span>
+                    <span className="font-mono tabular-nums text-stone-600 dark:text-stone-300">
+                      Stock global :{' '}
+                      <strong className="text-stone-900 dark:text-stone-50">
+                        {Math.max(0, Math.round(form.stock || 0)) + editingBreakdown.channelStock}
+                      </strong>
+                    </span>
+                  </div>
+                  <div className="divide-y divide-stone-200/70 dark:divide-white/[0.06] text-xs">
+                    {editingBreakdown.allocations.map((alloc) => (
+                      <div
+                        key={alloc.channelId}
+                        className="py-1.5 flex items-center justify-between gap-2"
+                      >
+                        <span className="text-stone-700 dark:text-stone-300 truncate">
+                          {alloc.channelName}
+                          {!alloc.isActive ? ' (inactif)' : ''}
+                        </span>
+                        <span className="font-mono tabular-nums text-stone-600 dark:text-stone-300 shrink-0">
+                          {alloc.overridePrice !== null
+                            ? `${formatCurrency(alloc.overridePrice)} · `
+                            : ''}
+                          {alloc.allocatedStock} u.
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Automatic unit margin preview */}
               <div className="rounded-xl bg-stone-100 dark:bg-white/[0.04] px-4 py-3 flex items-center justify-between gap-4">
@@ -693,9 +929,43 @@ export function ProductsView({
                   className="h-4 w-4 rounded accent-amber-500"
                 />
                 <span className="text-sm text-stone-700 dark:text-stone-300">
-                  Produit actif (visible dans la Caisse)
+                  Produit actif (vendable en Caisse et ajoutable aux canaux)
                 </span>
               </label>
+
+              {isDeactivatingEditingProduct &&
+                (editingActiveChannels.length > 0 || totalChannelStockToReturn > 0) && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-amber-400/50 bg-amber-50 dark:bg-amber-500/10 px-3.5 py-3 text-xs text-amber-900 dark:text-amber-200 space-y-1.5"
+                  >
+                    <p className="font-semibold flex items-center gap-1.5">
+                      <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        {editingActiveChannels.length > 0
+                          ? `Produit encore en vente dans ${editingActiveChannels.length} ${editingActiveChannels.length > 1 ? 'canaux actifs' : 'canal actif'}`
+                          : 'Stock encore présent sur des canaux'}
+                      </span>
+                    </p>
+                    {editingActiveChannels.length > 0 && (
+                      <p>
+                        {editingActiveChannels
+                          .map((c) => `${c.channelName} (${c.allocatedStock} u.)`)
+                          .join(', ')}
+                        . Il ne sera pas retiré automatiquement de ces canaux, mais il ne sera plus
+                        vendable en Caisse.
+                      </p>
+                    )}
+                    {totalChannelStockToReturn > 0 && (
+                      <p className="font-medium">
+                        {totalChannelStockToReturn} unité
+                        {totalChannelStockToReturn > 1 ? 's' : ''} reviendr
+                        {totalChannelStockToReturn > 1 ? 'ont' : 'a'} automatiquement en stock
+                        atelier à l’enregistrement.
+                      </p>
+                    )}
+                  </div>
+                )}
 
               {formError && (
                 <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">
@@ -727,6 +997,15 @@ export function ProductsView({
           </div>
         </div>
       )}
+      <CategoriesManagerModal
+        open={isCategoriesModalOpen}
+        onClose={() => setIsCategoriesModalOpen(false)}
+        categories={categories}
+        products={products}
+        onAddCategory={handleAddCategory}
+        onRenameOrMergeCategory={handleRenameOrMergeCategory}
+        onDeleteCategory={handleDeleteCategory}
+      />
     </div>
   );
 }

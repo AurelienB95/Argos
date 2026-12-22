@@ -3,6 +3,7 @@ import type {
   ArgosSettings,
   Channel,
   ChannelInput,
+  ChannelProduct,
   NewSalePayload,
   PaymentMethod,
   Product,
@@ -45,19 +46,32 @@ import {
   updateSalePaymentMethod as sbUpdateSalePaymentMethod,
 } from '../services/supabase';
 import {
-  computeSaleStockDeltas,
+  computeEditSaleStockPlan,
+  computeSaleStockPlan,
   generateUUID,
   isLikelyNetworkError,
   mergeSalesWithQueue,
+  normalizeProductCategory,
+  normalizeSearchText,
   roundCurrency,
   toSaleItemPaymentMethod,
+  validateActiveSaleItems,
 } from '../utils/analytics';
 
 export type DataSourceMode = 'local' | 'supabase';
 
-export function useArgosData(settings: ArgosSettings) {
+export interface ChannelStockAdapter {
+  channelProducts: ChannelProduct[];
+  onApplyChannelStockDeltas: (deltas: Map<string, number>) => Promise<void>;
+  onReloadChannelProducts?: () => Promise<void>;
+}
+
+export function useArgosData(settings: ArgosSettings, channelStockAdapter?: ChannelStockAdapter) {
   const usingSupabase = useMemo(() => isSupabaseConfigured(settings), [settings]);
   const mode: DataSourceMode = usingSupabase ? 'supabase' : 'local';
+  const channelProducts = channelStockAdapter?.channelProducts ?? [];
+  const onApplyChannelStockDeltas = channelStockAdapter?.onApplyChannelStockDeltas;
+  const onReloadChannelProducts = channelStockAdapter?.onReloadChannelProducts;
 
   const [products, setProducts] = useState<Product[]>(() =>
     usingSupabase ? [] : loadLocalProducts()
@@ -148,7 +162,38 @@ export function useArgosData(settings: ArgosSettings) {
           break;
         }
         try {
-          const synced = await sbCreateSale(client, {...item.payload, id: item.id}, products);
+          const synced = await sbCreateSale(
+            client,
+            {...item.payload, id: item.id},
+            products,
+            {skipProductStockUpdate: true}
+          );
+          const plan = computeSaleStockPlan(
+            item.payload.items,
+            item.payload.channel_id ?? null,
+            products,
+            channelProducts
+          );
+          if (plan.channelDeltas.size > 0 && onApplyChannelStockDeltas) {
+            await onApplyChannelStockDeltas(plan.channelDeltas);
+          }
+          if (plan.atelierDeltas.size > 0) {
+            for (const [productId, consumed] of Array.from(plan.atelierDeltas.entries())) {
+              const {data: latest} = await client
+                .from('products')
+                .select('stock')
+                .eq('id', productId)
+                .maybeSingle();
+              const baseStock =
+                latest && typeof latest.stock === 'number'
+                  ? latest.stock
+                  : products.find((p) => p.id === productId)?.stock ?? 0;
+              await client
+                .from('products')
+                .update({stock: Math.max(0, Math.round(baseStock) - consumed)})
+                .eq('id', productId);
+            }
+          }
           syncedSales.push(synced);
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Erreur de synchronisation';
@@ -182,7 +227,7 @@ export function useArgosData(settings: ArgosSettings) {
       syncingRef.current = false;
       setIsSyncingQueue(false);
     }
-  }, [products, settings, usingSupabase]);
+  }, [channelProducts, onApplyChannelStockDeltas, products, settings, usingSupabase]);
 
   const clearOfflineQueue = useCallback(() => {
     const currentQueue = loadOfflineQueue();
@@ -445,9 +490,118 @@ export function useArgosData(settings: ArgosSettings) {
     [settings, usingSupabase]
   );
 
+  const reassignProductCategory = useCallback(
+    async (fromCategory: string, toCategory: string): Promise<number> => {
+      setError(null);
+      const fromNormalized = normalizeProductCategory(fromCategory);
+      const toNormalized = normalizeProductCategory(toCategory);
+      const fromKey = normalizeSearchText(fromNormalized);
+
+      const targets = products.filter((product) => {
+        const currentCategory = normalizeProductCategory(product.category);
+        return normalizeSearchText(currentCategory) === fromKey && currentCategory !== toNormalized;
+      });
+
+      if (targets.length === 0) return 0;
+
+      const targetIds = new Set(targets.map((product) => product.id));
+
+      if (!usingSupabase) {
+        setProducts((prev) => {
+          const next = prev
+            .map((product) =>
+              targetIds.has(product.id) ? {...product, category: toNormalized} : product
+            )
+            .sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+          saveLocalProducts(next);
+          return next;
+        });
+        return targets.length;
+      }
+
+      const client = getSupabaseClient(settings);
+      if (!client) throw new Error('Supabase non configuré.');
+
+      const updatedById = new Map<string, Product>();
+      for (const product of targets) {
+        const updated = await sbUpdateProduct(client, product.id, {category: toNormalized});
+        updatedById.set(product.id, updated);
+      }
+
+      setProducts((prev) =>
+        prev
+          .map((product) => updatedById.get(product.id) ?? product)
+          .sort((a, b) => a.name.localeCompare(b.name, 'fr'))
+      );
+
+      return targets.length;
+    },
+    [products, settings, usingSupabase]
+  );
+
+  // Adjust atelier stock (`+qty` = consume/decrease, `-qty` = restore/increase)
+  const adjustAtelierStock = useCallback(
+    async (deltas: Map<string, number>, options?: {skipRemote?: boolean}): Promise<void> => {
+      if (deltas.size === 0) return;
+
+      if (!usingSupabase) {
+        setProducts((prev) => {
+          const next = prev.map((product) => {
+            const consumed = deltas.get(product.id);
+            if (!consumed) return product;
+            return {...product, stock: Math.max(0, Math.round(product.stock) - consumed)};
+          });
+          saveLocalProducts(next);
+          return next;
+        });
+        return;
+      }
+
+      setProducts((prev) =>
+        prev.map((product) => {
+          const consumed = deltas.get(product.id);
+          if (!consumed) return product;
+          return {...product, stock: Math.max(0, Math.round(product.stock) - consumed)};
+        })
+      );
+
+      if (options?.skipRemote) return;
+      const client = getSupabaseClient(settings);
+      if (!client) return;
+
+      for (const [productId, consumed] of Array.from(deltas.entries())) {
+        if (!consumed) continue;
+        try {
+          const {data: latest} = await client
+            .from('products')
+            .select('stock')
+            .eq('id', productId)
+            .maybeSingle();
+          const currentDbStock =
+            latest && typeof latest.stock === 'number'
+              ? latest.stock
+              : products.find((p) => p.id === productId)?.stock ?? 0;
+          const nextStock = Math.max(0, Math.round(currentDbStock) - consumed);
+          await client.from('products').update({stock: nextStock}).eq('id', productId);
+        } catch (err) {
+          console.error('Erreur mise à jour stock atelier:', err);
+        }
+      }
+    },
+    [products, settings, usingSupabase]
+  );
+
   const addSale = useCallback(
     async (payload: NewSalePayload): Promise<Sale> => {
       setError(null);
+      const invalidItems = validateActiveSaleItems(payload.items, products);
+      if (invalidItems.length > 0) {
+        const names = invalidItems.map((i) => i.productName).join(', ');
+        throw new Error(
+          `Vente bloquée : ${invalidItems.length > 1 ? 'les articles suivants sont inactifs' : 'l’article suivant est inactif'} (${names}).`
+        );
+      }
+
       const saleId = payload.id?.trim() || generateUUID();
       const createdAt = payload.created_at || new Date().toISOString();
       const totalAmount = roundCurrency(
@@ -487,19 +641,20 @@ export function useArgosData(settings: ArgosSettings) {
         items,
       };
 
-      const decrementLocalStock = (persist: boolean) => {
-        if (!items.some((i) => i.product_id)) return;
-        setProducts((prev) => {
-          const next = prev.map((product) => {
-            const soldQty = items
-              .filter((item) => item.product_id === product.id)
-              .reduce((sum, item) => sum + item.quantity, 0);
-            if (soldQty <= 0) return product;
-            return {...product, stock: Math.max(0, product.stock - soldQty)};
-          });
-          if (persist) saveLocalProducts(next);
-          return next;
-        });
+      const stockPlan = computeSaleStockPlan(
+        items,
+        payload.channel_id ?? null,
+        products,
+        channelProducts
+      );
+
+      const applyStockPlanAfterSale = async (skipRemoteAtelier: boolean) => {
+        if (stockPlan.atelierDeltas.size > 0) {
+          await adjustAtelierStock(stockPlan.atelierDeltas, {skipRemote: skipRemoteAtelier});
+        }
+        if (stockPlan.channelDeltas.size > 0 && onApplyChannelStockDeltas) {
+          await onApplyChannelStockDeltas(stockPlan.channelDeltas);
+        }
       };
 
       if (!usingSupabase) {
@@ -510,7 +665,7 @@ export function useArgosData(settings: ArgosSettings) {
           saveLocalSales(next);
           return next;
         });
-        decrementLocalStock(true);
+        await applyStockPlanAfterSale(true);
         return optimisticSale;
       }
 
@@ -529,7 +684,7 @@ export function useArgosData(settings: ArgosSettings) {
           saveOfflineQueue(next);
           return next;
         });
-        decrementLocalStock(false);
+        void applyStockPlanAfterSale(true);
         return pendingSale;
       };
 
@@ -543,13 +698,15 @@ export function useArgosData(settings: ArgosSettings) {
       }
 
       try {
-        const created = await sbCreateSale(client, payloadWithId, products);
+        const created = await sbCreateSale(client, payloadWithId, products, {
+          skipProductStockUpdate: true,
+        });
         setSales((prev) =>
           [created, ...prev.filter((s) => s.id !== created.id)].sort(
             (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
           )
         );
-        decrementLocalStock(false);
+        await applyStockPlanAfterSale(false);
         return created;
       } catch (err) {
         if (isLikelyNetworkError(err)) {
@@ -559,18 +716,46 @@ export function useArgosData(settings: ArgosSettings) {
         throw err;
       }
     },
-    [products, settings, usingSupabase]
+    [adjustAtelierStock, channelProducts, onApplyChannelStockDeltas, products, settings, usingSupabase]
   );
 
   const removeSale = useCallback(
     async (id: string): Promise<void> => {
       setError(null);
-      if (offlineQueue.some((item) => item.id === id)) {
+      const queuedMatch = offlineQueue.find((item) => item.id === id);
+      const existingSale = queuedMatch?.sale ?? sales.find((sale) => sale.id === id) ?? null;
+
+      const restoreSaleStock = async (skipRemoteAtelier: boolean) => {
+        if (!existingSale) return;
+        const plan = computeSaleStockPlan(
+          existingSale.items,
+          existingSale.channel_id ?? null,
+          products,
+          channelProducts
+        );
+        const restoreAtelier = new Map<string, number>();
+        for (const [productId, qty] of Array.from(plan.atelierDeltas.entries())) {
+          restoreAtelier.set(productId, -qty);
+        }
+        const restoreChannel = new Map<string, number>();
+        for (const [key, qty] of Array.from(plan.channelDeltas.entries())) {
+          restoreChannel.set(key, -qty);
+        }
+        if (restoreAtelier.size > 0) {
+          await adjustAtelierStock(restoreAtelier, {skipRemote: skipRemoteAtelier});
+        }
+        if (restoreChannel.size > 0 && onApplyChannelStockDeltas) {
+          await onApplyChannelStockDeltas(restoreChannel);
+        }
+      };
+
+      if (queuedMatch) {
         setOfflineQueue((prev) => {
           const next = prev.filter((item) => item.id !== id);
           saveOfflineQueue(next);
           return next;
         });
+        await restoreSaleStock(true);
         return;
       }
 
@@ -580,6 +765,7 @@ export function useArgosData(settings: ArgosSettings) {
           saveLocalSales(next);
           return next;
         });
+        await restoreSaleStock(true);
         return;
       }
 
@@ -587,8 +773,18 @@ export function useArgosData(settings: ArgosSettings) {
       if (!client) throw new Error('Supabase non configuré.');
       await sbDeleteSale(client, id);
       setSales((prev) => prev.filter((sale) => sale.id !== id));
+      await restoreSaleStock(false);
     },
-    [offlineQueue, settings, usingSupabase]
+    [
+      adjustAtelierStock,
+      channelProducts,
+      offlineQueue,
+      onApplyChannelStockDeltas,
+      products,
+      sales,
+      settings,
+      usingSupabase,
+    ]
   );
 
   const updateSalePaymentMethod = useCallback(
@@ -723,18 +919,20 @@ export function useArgosData(settings: ArgosSettings) {
         items: nextItems,
       };
 
-      const applyStockDeltasLocally = (persist: boolean) => {
-        const deltas = computeSaleStockDeltas(previousSale.items, payload.items);
-        if (deltas.size === 0) return;
-        setProducts((prev) => {
-          const next = prev.map((product) => {
-            const consumedDelta = deltas.get(product.id);
-            if (!consumedDelta) return product;
-            return {...product, stock: Math.max(0, product.stock - consumedDelta)};
-          });
-          if (persist) saveLocalProducts(next);
-          return next;
-        });
+      const editStockPlan = computeEditSaleStockPlan(
+        previousSale,
+        payload.channel_id ?? null,
+        payload.items,
+        channelProducts
+      );
+
+      const applyEditStockPlan = async (skipRemoteAtelier: boolean) => {
+        if (editStockPlan.atelierDeltas.size > 0) {
+          await adjustAtelierStock(editStockPlan.atelierDeltas, {skipRemote: skipRemoteAtelier});
+        }
+        if (editStockPlan.channelDeltas.size > 0 && onApplyChannelStockDeltas) {
+          await onApplyChannelStockDeltas(editStockPlan.channelDeltas);
+        }
       };
 
       if (queuedEntry) {
@@ -759,7 +957,7 @@ export function useArgosData(settings: ArgosSettings) {
           saveOfflineQueue(next);
           return next;
         });
-        applyStockDeltasLocally(false);
+        await applyEditStockPlan(true);
         return pendingSale;
       }
 
@@ -771,22 +969,33 @@ export function useArgosData(settings: ArgosSettings) {
           saveLocalSales(next);
           return next;
         });
-        applyStockDeltasLocally(true);
+        await applyEditStockPlan(true);
         return nextSale;
       }
 
       const client = getSupabaseClient(settings);
       if (!client) throw new Error('Supabase non configuré.');
-      const updated = await sbUpdateSale(client, id, payload, previousSale, products);
+      const updated = await sbUpdateSale(client, id, payload, previousSale, products, {
+        skipProductStockUpdate: true,
+      });
       setSales((prev) =>
         prev
           .map((sale) => (sale.id === id ? updated : sale))
           .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
       );
-      applyStockDeltasLocally(false);
+      await applyEditStockPlan(false);
       return updated;
     },
-    [offlineQueue, products, sales, settings, usingSupabase]
+    [
+      adjustAtelierStock,
+      channelProducts,
+      offlineQueue,
+      onApplyChannelStockDeltas,
+      products,
+      sales,
+      settings,
+      usingSupabase,
+    ]
   );
 
   const restoreDemoData = useCallback(() => {
@@ -798,7 +1007,10 @@ export function useArgosData(settings: ArgosSettings) {
     if (restored.channels[0]) {
       setActiveChannelId(restored.channels[0].id);
     }
-  }, [setActiveChannelId, usingSupabase]);
+    if (onReloadChannelProducts) {
+      void onReloadChannelProducts();
+    }
+  }, [onReloadChannelProducts, setActiveChannelId, usingSupabase]);
 
   const activeChannel = useMemo(
     () => channels.find((c) => c.id === activeChannelId) ?? null,
@@ -834,6 +1046,8 @@ export function useArgosData(settings: ArgosSettings) {
     addProduct,
     editProduct,
     removeProduct,
+    reassignProductCategory,
+    adjustAtelierStock,
     addSale,
     editSale,
     removeSale,
