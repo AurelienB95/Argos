@@ -106,8 +106,10 @@ export function getSupabaseClient(settings: ArgosSettings): SupabaseClient | nul
 
   cachedClient = createClient(url, key, {
     auth: {
-      persistSession: false,
-      autoRefreshToken: false,
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+      storageKey: 'argos_supabase_auth_v1',
     },
   });
   cachedSignature = signature;
