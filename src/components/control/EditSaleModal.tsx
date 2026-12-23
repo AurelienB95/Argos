@@ -40,6 +40,16 @@ interface EditSaleModalProps {
 
 interface EditableLine extends SaleItemInput {
   key: string;
+  quantity_input: string;
+  unit_price_input: string;
+  unit_cost_input: string;
+}
+
+function parseDecimalInput(raw: string): number {
+  const normalized = raw.trim().replace(',', '.');
+  if (!normalized) return NaN;
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : NaN;
 }
 
 let nextLineSeq = 1;
@@ -72,14 +82,20 @@ export function EditSaleModal({
     setEventName(sale.event_name ?? '');
     setDateTimeLocal(toDateTimeLocalInputValue(sale.created_at));
     setLines(
-      (sale.items ?? []).map((item) => ({
-        key: makeLineKey(),
-        product_id: item.product_id,
-        product_name: item.product_name,
-        quantity: Math.max(1, item.quantity),
-        unit_price: item.unit_price,
-        unit_cost: item.unit_cost,
-      }))
+      (sale.items ?? []).map((item) => {
+        const qty = Math.max(1, item.quantity);
+        return {
+          key: makeLineKey(),
+          product_id: item.product_id,
+          product_name: item.product_name,
+          quantity: qty,
+          unit_price: item.unit_price,
+          unit_cost: item.unit_cost,
+          quantity_input: String(qty),
+          unit_price_input: String(item.unit_price),
+          unit_cost_input: String(item.unit_cost),
+        };
+      })
     );
     setSelectedProductToAdd(products[0]?.id ?? '');
     setFormError(null);
@@ -132,7 +148,7 @@ export function EditSaleModal({
 
   if (!sale) return null;
 
-  function updateLine(key: string, patch: Partial<SaleItemInput>) {
+  function updateLine(key: string, patch: Partial<EditableLine>) {
     setLines((prev) =>
       prev.map((line) => (line.key === key ? {...line, ...patch} : line))
     );
@@ -156,9 +172,11 @@ export function EditSaleModal({
         (line) => line.product_id === product.id && line.unit_price === unitPrice
       );
       if (existingIdx >= 0) {
-        return prev.map((line, idx) =>
-          idx === existingIdx ? {...line, quantity: line.quantity + 1} : line
-        );
+        return prev.map((line, idx) => {
+          if (idx !== existingIdx) return line;
+          const nextQty = line.quantity + 1;
+          return {...line, quantity: nextQty, quantity_input: String(nextQty)};
+        });
       }
       return [
         ...prev,
@@ -169,12 +187,16 @@ export function EditSaleModal({
           quantity: 1,
           unit_price: unitPrice,
           unit_cost: product.cost_price,
+          quantity_input: '1',
+          unit_price_input: String(unitPrice),
+          unit_cost_input: String(product.cost_price),
         },
       ];
     });
   }
 
   function handleAddCustomLine(isDiscount: boolean) {
+    const defaultPrice = isDiscount ? -5 : 15;
     setLines((prev) => [
       ...prev,
       {
@@ -182,8 +204,11 @@ export function EditSaleModal({
         product_id: null,
         product_name: isDiscount ? 'Remise' : 'Article libre',
         quantity: 1,
-        unit_price: isDiscount ? -5 : 15,
+        unit_price: defaultPrice,
         unit_cost: 0,
+        quantity_input: '1',
+        unit_price_input: String(defaultPrice),
+        unit_cost_input: '0',
       },
     ]);
   }
@@ -198,19 +223,34 @@ export function EditSaleModal({
       return;
     }
 
+    const parsedItems: SaleItemInput[] = [];
     for (const line of lines) {
       if (!line.product_name.trim()) {
         setFormError('Chaque ligne doit avoir un libellé.');
         return;
       }
-      if (!Number.isFinite(line.quantity) || line.quantity < 1) {
+      const parsedQty =
+        line.quantity_input.trim() === ''
+          ? NaN
+          : Number.parseInt(line.quantity_input.trim(), 10);
+      if (!Number.isFinite(parsedQty) || parsedQty < 1) {
         setFormError('Les quantités doivent être supérieures ou égales à 1.');
         return;
       }
-      if (!Number.isFinite(line.unit_price) || !Number.isFinite(line.unit_cost)) {
+      const parsedPrice = parseDecimalInput(line.unit_price_input);
+      const parsedCost =
+        line.unit_cost_input.trim() === '' ? 0 : parseDecimalInput(line.unit_cost_input);
+      if (!Number.isFinite(parsedPrice) || !Number.isFinite(parsedCost) || parsedCost < 0) {
         setFormError('Les prix et coûts doivent être des nombres valides.');
         return;
       }
+      parsedItems.push({
+        product_id: line.product_id,
+        product_name: line.product_name.trim(),
+        quantity: Math.round(parsedQty),
+        unit_price: roundCurrency(parsedPrice),
+        unit_cost: roundCurrency(Math.max(0, parsedCost)),
+      });
     }
 
     if (totals.revenue < 0) {
@@ -230,13 +270,7 @@ export function EditSaleModal({
         payment_method: paymentMethod,
         event_name: cleanedEvent,
         created_at: fromDateTimeLocalInputValue(dateTimeLocal, sale.created_at),
-        items: lines.map((line) => ({
-          product_id: line.product_id,
-          product_name: line.product_name.trim(),
-          quantity: Math.round(line.quantity),
-          unit_price: roundCurrency(line.unit_price),
-          unit_cost: roundCurrency(Math.max(0, line.unit_cost)),
-        })),
+        items: parsedItems,
       });
       onClose();
     } catch (err) {
@@ -499,31 +533,44 @@ export function EditSaleModal({
                             <div className="flex items-center gap-1">
                               <button
                                 type="button"
-                                onClick={() =>
-                                  updateLine(line.key, {quantity: Math.max(1, line.quantity - 1)})
-                                }
+                                onClick={() => {
+                                  const next = Math.max(1, line.quantity - 1);
+                                  updateLine(line.key, {
+                                    quantity: next,
+                                    quantity_input: String(next),
+                                  });
+                                }}
                                 aria-label="Diminuer la quantité"
                                 className="min-h-[34px] min-w-[30px] inline-flex items-center justify-center rounded-lg border border-stone-200 dark:border-white/10 bg-white dark:bg-[#0d0e11] text-stone-700 dark:text-stone-200 cursor-pointer"
                               >
                                 <Minus className="h-3 w-3" aria-hidden="true" />
                               </button>
                               <input
-                                type="number"
-                                min={1}
-                                step={1}
-                                value={line.quantity}
+                                type="text"
+                                inputMode="numeric"
+                                value={line.quantity_input}
+                                placeholder="1"
                                 onChange={(e) => {
-                                  const next = parseInt(e.target.value, 10);
+                                  const raw = e.target.value;
+                                  const parsed = Number.parseInt(raw.trim(), 10);
                                   updateLine(line.key, {
-                                    quantity: Number.isFinite(next) && next >= 1 ? next : 1,
+                                    quantity_input: raw,
+                                    quantity:
+                                      Number.isFinite(parsed) && parsed >= 1 ? parsed : 0,
                                   });
                                 }}
                                 aria-label="Quantité"
-                                className="w-full min-w-0 min-h-[34px] px-1 text-center rounded-lg border border-stone-200 dark:border-white/10 bg-white dark:bg-[#0d0e11] font-mono tabular-nums text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                                className="w-full min-w-0 min-h-[34px] px-1 text-center rounded-lg border border-stone-200 dark:border-white/10 bg-white dark:bg-[#0d0e11] font-mono tabular-nums text-xs text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
                               />
                               <button
                                 type="button"
-                                onClick={() => updateLine(line.key, {quantity: line.quantity + 1})}
+                                onClick={() => {
+                                  const next = Math.max(0, line.quantity) + 1;
+                                  updateLine(line.key, {
+                                    quantity: next,
+                                    quantity_input: String(next),
+                                  });
+                                }}
                                 aria-label="Augmenter la quantité"
                                 className="min-h-[34px] min-w-[30px] inline-flex items-center justify-center rounded-lg border border-stone-200 dark:border-white/10 bg-white dark:bg-[#0d0e11] text-stone-700 dark:text-stone-200 cursor-pointer"
                               >
@@ -537,17 +584,20 @@ export function EditSaleModal({
                               Prix unit. (€)
                             </label>
                             <input
-                              type="number"
-                              step="0.01"
-                              value={line.unit_price}
+                              type="text"
+                              inputMode="decimal"
+                              value={line.unit_price_input}
+                              placeholder="0"
                               onChange={(e) => {
-                                const next = parseFloat(e.target.value);
+                                const raw = e.target.value;
+                                const parsed = parseDecimalInput(raw);
                                 updateLine(line.key, {
-                                  unit_price: Number.isFinite(next) ? next : 0,
+                                  unit_price_input: raw,
+                                  unit_price: Number.isFinite(parsed) ? parsed : 0,
                                 });
                               }}
                               aria-label="Prix unitaire en euros"
-                              className="w-full min-h-[34px] px-2.5 rounded-lg border border-stone-200 dark:border-white/10 bg-white dark:bg-[#0d0e11] font-mono tabular-nums text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                              className="w-full min-h-[34px] px-2.5 rounded-lg border border-stone-200 dark:border-white/10 bg-white dark:bg-[#0d0e11] font-mono tabular-nums text-xs text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
                             />
                           </div>
 
@@ -556,18 +606,21 @@ export function EditSaleModal({
                               Coût unit. (€)
                             </label>
                             <input
-                              type="number"
-                              min={0}
-                              step="0.01"
-                              value={line.unit_cost}
+                              type="text"
+                              inputMode="decimal"
+                              value={line.unit_cost_input}
+                              placeholder="0"
                               onChange={(e) => {
-                                const next = parseFloat(e.target.value);
+                                const raw = e.target.value;
+                                const parsed = parseDecimalInput(raw);
                                 updateLine(line.key, {
-                                  unit_cost: Number.isFinite(next) && next >= 0 ? next : 0,
+                                  unit_cost_input: raw,
+                                  unit_cost:
+                                    Number.isFinite(parsed) && parsed >= 0 ? parsed : 0,
                                 });
                               }}
                               aria-label="Coût unitaire en euros"
-                              className="w-full min-h-[34px] px-2.5 rounded-lg border border-stone-200 dark:border-white/10 bg-white dark:bg-[#0d0e11] font-mono tabular-nums text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                              className="w-full min-h-[34px] px-2.5 rounded-lg border border-stone-200 dark:border-white/10 bg-white dark:bg-[#0d0e11] font-mono tabular-nums text-xs text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
                             />
                           </div>
                         </div>

@@ -62,6 +62,9 @@ export function ProductsView({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [form, setForm] = useState<ProductInput>({...DEFAULT_FORM});
+  const [costPriceInput, setCostPriceInput] = useState(String(DEFAULT_FORM.cost_price));
+  const [salePriceInput, setSalePriceInput] = useState(String(DEFAULT_FORM.sale_price));
+  const [stockInput, setStockInput] = useState(String(DEFAULT_FORM.stock));
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -214,7 +217,21 @@ export function ProductsView({
   const isDeactivatingEditingProduct = Boolean(editingProduct?.is_active && !form.is_active);
   const totalChannelStockToReturn = editingBreakdown?.channelStock ?? 0;
 
-  const previewMargin = calculateUnitMargin(form.sale_price, form.cost_price);
+  const parseDecimalDraft = (raw: string): number => {
+    const normalized = raw.trim().replace(',', '.');
+    if (!normalized) return NaN;
+    const parsed = Number(normalized);
+    return Number.isFinite(parsed) ? parsed : NaN;
+  };
+
+  const previewCost = costPriceInput.trim() === '' ? 0 : parseDecimalDraft(costPriceInput);
+  const previewSalePrice = salePriceInput.trim() === '' ? 0 : parseDecimalDraft(salePriceInput);
+  const previewStock =
+    stockInput.trim() === '' ? 0 : Number.parseInt(stockInput.trim(), 10);
+  const previewMargin = calculateUnitMargin(
+    Number.isFinite(previewSalePrice) ? previewSalePrice : 0,
+    Number.isFinite(previewCost) ? previewCost : 0
+  );
 
   function openCreateModal() {
     setEditingProduct(null);
@@ -222,6 +239,9 @@ export function ProductsView({
       ...DEFAULT_FORM,
       category: categories[0] ?? 'Classiques',
     });
+    setCostPriceInput(String(DEFAULT_FORM.cost_price));
+    setSalePriceInput(String(DEFAULT_FORM.sale_price));
+    setStockInput(String(DEFAULT_FORM.stock));
     setFormError(null);
     setIsModalOpen(true);
   }
@@ -237,6 +257,9 @@ export function ProductsView({
       stock: product.stock,
       is_active: product.is_active,
     });
+    setCostPriceInput(String(product.cost_price));
+    setSalePriceInput(String(product.sale_price));
+    setStockInput(String(product.stock));
     setFormError(null);
     setIsModalOpen(true);
   }
@@ -249,15 +272,21 @@ export function ProductsView({
       setFormError('Le nom du produit est requis.');
       return;
     }
-    if (form.cost_price < 0 || !Number.isFinite(form.cost_price)) {
+
+    const parsedCost = costPriceInput.trim() === '' ? 0 : parseDecimalDraft(costPriceInput);
+    const parsedSalePrice = salePriceInput.trim() === '' ? NaN : parseDecimalDraft(salePriceInput);
+    const parsedStock =
+      stockInput.trim() === '' ? 0 : Number.parseInt(stockInput.trim(), 10);
+
+    if (!Number.isFinite(parsedCost) || parsedCost < 0) {
       setFormError('Le coût de revient doit être positif ou nul.');
       return;
     }
-    if (form.sale_price <= 0 || !Number.isFinite(form.sale_price)) {
+    if (!Number.isFinite(parsedSalePrice) || parsedSalePrice <= 0) {
       setFormError('Le prix de vente doit être supérieur à 0 €.');
       return;
     }
-    if (form.stock < 0 || !Number.isFinite(form.stock)) {
+    if (!Number.isFinite(parsedStock) || parsedStock < 0) {
       setFormError('Le stock doit être positif ou nul.');
       return;
     }
@@ -269,6 +298,9 @@ export function ProductsView({
         name: form.name.trim(),
         category: normalizeProductCategory(form.category),
         format: form.format.trim(),
+        cost_price: parsedCost,
+        sale_price: parsedSalePrice,
+        stock: parsedStock,
       };
       if (editingProduct) {
         let returnedFromChannels = 0;
@@ -965,14 +997,12 @@ export function ProductsView({
                   </label>
                   <input
                     id="product-cost"
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={form.cost_price}
-                    onChange={(e) =>
-                      setForm((f) => ({...f, cost_price: parseFloat(e.target.value) || 0}))
-                    }
-                    className="w-full min-h-[44px] px-3 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                    type="text"
+                    inputMode="decimal"
+                    value={costPriceInput}
+                    placeholder="0"
+                    onChange={(e) => setCostPriceInput(e.target.value)}
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
                   />
                 </div>
 
@@ -985,14 +1015,12 @@ export function ProductsView({
                   </label>
                   <input
                     id="product-price"
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={form.sale_price}
-                    onChange={(e) =>
-                      setForm((f) => ({...f, sale_price: parseFloat(e.target.value) || 0}))
-                    }
-                    className="w-full min-h-[44px] px-3 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                    type="text"
+                    inputMode="decimal"
+                    value={salePriceInput}
+                    placeholder="0"
+                    onChange={(e) => setSalePriceInput(e.target.value)}
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
                   />
                 </div>
 
@@ -1005,14 +1033,12 @@ export function ProductsView({
                   </label>
                   <input
                     id="product-stock"
-                    type="number"
-                    step="1"
-                    min="0"
-                    value={form.stock}
-                    onChange={(e) =>
-                      setForm((f) => ({...f, stock: parseInt(e.target.value, 10) || 0}))
-                    }
-                    className="w-full min-h-[44px] px-3 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                    type="text"
+                    inputMode="numeric"
+                    value={stockInput}
+                    placeholder="0"
+                    onChange={(e) => setStockInput(e.target.value)}
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
                   />
                 </div>
               </div>
@@ -1026,7 +1052,8 @@ export function ProductsView({
                     <span className="font-mono tabular-nums text-stone-600 dark:text-stone-300">
                       Stock global :{' '}
                       <strong className="text-stone-900 dark:text-stone-50">
-                        {Math.max(0, Math.round(form.stock || 0)) + editingBreakdown.channelStock}
+                        {Math.max(0, Number.isFinite(previewStock) ? Math.round(previewStock) : 0) +
+                          editingBreakdown.channelStock}
                       </strong>
                     </span>
                   </div>
