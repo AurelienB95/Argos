@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type {
   Channel,
+  ChannelProduct,
   PaymentMethod,
   Product,
   Sale,
@@ -17,11 +18,13 @@ import type {
   UpdateSalePayload,
 } from '../../types';
 import {
+  computeChannelCommissionAmount,
   formatCurrency,
   formatPercent,
   fromDateTimeLocalInputValue,
   getChannelTypeLabel,
   isDiscountSaleItem,
+  resolveEffectiveChannelPrice,
   roundCurrency,
   toDateTimeLocalInputValue,
 } from '../../utils/analytics';
@@ -30,6 +33,7 @@ interface EditSaleModalProps {
   sale: Sale | null;
   channels: Channel[];
   products: Product[];
+  channelProducts?: ChannelProduct[];
   onClose: () => void;
   onSave: (id: string, payload: UpdateSalePayload) => Promise<Sale>;
 }
@@ -48,6 +52,7 @@ export function EditSaleModal({
   sale,
   channels,
   products,
+  channelProducts = [],
   onClose,
   onSave,
 }: EditSaleModalProps) {
@@ -89,6 +94,24 @@ export function EditSaleModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [sale, submitting, onClose]);
 
+  const selectedChannel = useMemo(
+    () => (channelId ? channels.find((c) => c.id === channelId) ?? null : null),
+    [channels, channelId]
+  );
+
+  const overridePriceByProductId = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!channelId) return map;
+    for (const cp of channelProducts) {
+      if (cp.channel_id !== channelId) continue;
+      if (cp.override_price !== null && cp.override_price !== undefined) {
+        const parsed = Number(cp.override_price);
+        if (Number.isFinite(parsed)) map.set(cp.product_id, parsed);
+      }
+    }
+    return map;
+  }, [channelId, channelProducts]);
+
   const totals = useMemo(() => {
     const revenue = roundCurrency(
       lines.reduce((sum, line) => sum + line.unit_price * line.quantity, 0)
@@ -96,14 +119,16 @@ export function EditSaleModal({
     const cost = roundCurrency(
       lines.reduce((sum, line) => sum + line.unit_cost * line.quantity, 0)
     );
-    const margin = roundCurrency(revenue - cost);
+    const grossMargin = roundCurrency(revenue - cost);
+    const commission = computeChannelCommissionAmount(revenue, selectedChannel);
+    const margin = roundCurrency(grossMargin - commission);
     const marginRate = revenue > 0 ? roundCurrency((margin / revenue) * 100) : 0;
     const productCount = lines.reduce(
       (sum, line) => (isDiscountSaleItem(line) ? sum : sum + line.quantity),
       0
     );
-    return {revenue, cost, margin, marginRate, productCount};
-  }, [lines]);
+    return {revenue, cost, grossMargin, commission, margin, marginRate, productCount};
+  }, [lines, selectedChannel]);
 
   if (!sale) return null;
 
@@ -121,9 +146,14 @@ export function EditSaleModal({
     const product = products.find((p) => p.id === selectedProductToAdd);
     if (!product) return;
 
+    const unitPrice = resolveEffectiveChannelPrice(
+      product.sale_price,
+      overridePriceByProductId.get(product.id)
+    );
+
     setLines((prev) => {
       const existingIdx = prev.findIndex(
-        (line) => line.product_id === product.id && line.unit_price === product.sale_price
+        (line) => line.product_id === product.id && line.unit_price === unitPrice
       );
       if (existingIdx >= 0) {
         return prev.map((line, idx) =>
@@ -137,7 +167,7 @@ export function EditSaleModal({
           product_id: product.id,
           product_name: product.name,
           quantity: 1,
-          unit_price: product.sale_price,
+          unit_price: unitPrice,
           unit_cost: product.cost_price,
         },
       ];
@@ -553,10 +583,16 @@ export function EditSaleModal({
           <div className="px-5 py-4 border-t border-stone-200/80 dark:border-white/[0.08] bg-stone-50/80 dark:bg-[#0f1116] space-y-3 shrink-0">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div className="text-xs text-stone-600 dark:text-stone-400">
-                Marge brute :{' '}
+                {totals.commission > 0 ? 'Marge nette : ' : 'Marge : '}
                 <span className="font-mono tabular-nums font-semibold text-amber-700 dark:text-amber-400">
                   {formatCurrency(totals.margin)} ({formatPercent(totals.marginRate)})
                 </span>
+                {totals.commission > 0 && selectedChannel && (
+                  <span className="ml-2 font-mono tabular-nums text-stone-500 dark:text-stone-400">
+                    (com. {formatPercent(selectedChannel.commission_rate, 0)} : −
+                    {formatCurrency(totals.commission)})
+                  </span>
+                )}
               </div>
               <div className="text-right">
                 <span className="text-xs text-stone-500 dark:text-stone-400 mr-2">Total</span>

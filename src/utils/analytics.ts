@@ -628,13 +628,11 @@ export function computeDashboardStats(
   for (const sale of sales) {
     const saleRev = Number.isFinite(sale.total_amount) ? sale.total_amount : 0;
     const saleCost = Number.isFinite(sale.total_cost) ? sale.total_cost : 0;
-    const saleGross = Number.isFinite(sale.net_margin) ? sale.net_margin : saleRev - saleCost;
-
     const channel = resolveSaleChannel(sale, channels);
-    const saleCommission =
-      channel && channel.type === 'consignment' && channel.commission_rate > 0
-        ? roundCurrency(saleRev * (channel.commission_rate / 100))
-        : 0;
+    const {grossMargin: saleGross, commission: saleCommission} = computeSaleMarginBreakdown(
+      {total_amount: saleRev, total_cost: saleCost, net_margin: sale.net_margin},
+      channel
+    );
 
     revenue += saleRev;
     totalCost += saleCost;
@@ -695,9 +693,10 @@ export function computeDashboardStats(
       };
       const itemRev = item.unit_price * item.quantity;
       const itemCost = item.unit_cost * item.quantity;
+      const itemCommission = computeChannelCommissionAmount(itemRev, channel);
       existing.quantity += item.quantity;
       existing.revenue = roundCurrency(existing.revenue + itemRev);
-      existing.margin = roundCurrency(existing.margin + (itemRev - itemCost));
+      existing.margin = roundCurrency(existing.margin + (itemRev - itemCost - itemCommission));
       productMap.set(key, existing);
     }
   }
@@ -814,10 +813,7 @@ export function computeChannelComparison(
       existing.standFee = roundCurrency(channel.stand_fee);
     }
 
-    const commission =
-      channel && channel.type === 'consignment' && channel.commission_rate > 0
-        ? roundCurrency(saleRev * (channel.commission_rate / 100))
-        : 0;
+    const commission = computeChannelCommissionAmount(saleRev, channel);
 
     existing.saleCount += 1;
     existing.itemCount += saleItems;
@@ -1810,6 +1806,54 @@ export function computeProductStockBreakdown(
   };
 }
 
+export function resolveEffectiveChannelPrice(
+  baseSalePrice: number,
+  overridePrice?: number | null
+): number {
+  if (overridePrice !== null && overridePrice !== undefined) {
+    const parsed = Number(overridePrice);
+    if (Number.isFinite(parsed)) {
+      return roundCurrency(Math.max(0, parsed));
+    }
+  }
+  return roundCurrency(Math.max(0, Number(baseSalePrice) || 0));
+}
+
+export function computeChannelCommissionAmount(
+  saleAmount: number,
+  channelOrRate?: Channel | number | null
+): number {
+  const rateRaw =
+    typeof channelOrRate === 'number'
+      ? channelOrRate
+      : channelOrRate?.commission_rate ?? 0;
+  const rate = Math.max(0, Math.min(100, Number(rateRaw) || 0));
+  if (rate <= 0 || !Number.isFinite(saleAmount) || saleAmount <= 0) return 0;
+  return roundCurrency(saleAmount * (rate / 100));
+}
+
+export interface SaleMarginBreakdown {
+  grossMargin: number;
+  commission: number;
+  netMargin: number;
+  netMarginRate: number;
+}
+
+export function computeSaleMarginBreakdown(
+  sale: Pick<Sale, 'total_amount' | 'total_cost' | 'net_margin'>,
+  channel?: Channel | null
+): SaleMarginBreakdown {
+  const saleRev = Number.isFinite(sale.total_amount) ? sale.total_amount : 0;
+  const saleCost = Number.isFinite(sale.total_cost) ? sale.total_cost : 0;
+  const grossMargin = roundCurrency(
+    Number.isFinite(sale.net_margin) ? sale.net_margin : saleRev - saleCost
+  );
+  const commission = computeChannelCommissionAmount(saleRev, channel);
+  const netMargin = roundCurrency(grossMargin - commission);
+  const netMarginRate = saleRev > 0 ? roundCurrency((netMargin / saleRev) * 100) : 0;
+  return {grossMargin, commission, netMargin, netMarginRate};
+}
+
 export interface ChannelPriceSummary {
   basePrice: number;
   effectivePrice: number;
@@ -1817,6 +1861,7 @@ export interface ChannelPriceSummary {
   diffAmount: number;
   diffPercent: number;
   unitMargin: number;
+  commissionAmount: number;
   netUnitMargin: number;
   netMarginRate: number;
 }
@@ -1828,21 +1873,18 @@ export function computeChannelPriceSummary(
   commissionRate = 0
 ): ChannelPriceSummary {
   const normalizedBase = roundCurrency(Math.max(0, Number(basePrice) || 0));
-  const hasOverride =
+  const hasOverrideRaw =
     overridePrice !== null &&
     overridePrice !== undefined &&
     Number.isFinite(Number(overridePrice));
-  const effectivePrice = hasOverride
-    ? roundCurrency(Math.max(0, Number(overridePrice)))
-    : normalizedBase;
+  const effectivePrice = resolveEffectiveChannelPrice(normalizedBase, overridePrice);
   const normalizedCost = roundCurrency(Math.max(0, Number(costPrice) || 0));
-  const normalizedCommission = Math.max(0, Math.min(100, Number(commissionRate) || 0));
 
   const diffAmount = roundCurrency(effectivePrice - normalizedBase);
   const diffPercent =
     normalizedBase > 0 ? roundCurrency((diffAmount / normalizedBase) * 100) : 0;
   const unitMargin = roundCurrency(effectivePrice - normalizedCost);
-  const commissionAmount = roundCurrency(effectivePrice * (normalizedCommission / 100));
+  const commissionAmount = computeChannelCommissionAmount(effectivePrice, commissionRate);
   const netUnitMargin = roundCurrency(unitMargin - commissionAmount);
   const netMarginRate =
     effectivePrice > 0 ? roundCurrency((netUnitMargin / effectivePrice) * 100) : 0;
@@ -1850,10 +1892,11 @@ export function computeChannelPriceSummary(
   return {
     basePrice: normalizedBase,
     effectivePrice,
-    hasOverride: hasOverride && Math.abs(diffAmount) >= 0.001,
+    hasOverride: hasOverrideRaw && Math.abs(diffAmount) >= 0.001,
     diffAmount,
     diffPercent,
     unitMargin,
+    commissionAmount,
     netUnitMargin,
     netMarginRate,
   };

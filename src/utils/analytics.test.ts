@@ -7,6 +7,7 @@ import {
   calculateCartDiscount,
   calculateCartTotals,
   calculateUnitMargin,
+  computeChannelCommissionAmount,
   computeChannelComparison,
   computeChannelLiveStats,
   computeChannelPriceSummary,
@@ -16,6 +17,7 @@ import {
   computeMultiChannelLiveStats,
   computeProductStockBreakdown,
   computeReconciliation,
+  computeSaleMarginBreakdown,
   computeSaleStockDeltas,
   computeSaleStockPlan,
   computeTransferStockAdjustment,
@@ -48,6 +50,7 @@ import {
   normalizeSaleItemPaymentMethod,
   parseSumUpAmount,
   reconcileSumUpTransactions,
+  resolveEffectiveChannelPrice,
   toLocalDateKey,
   toSaleItemPaymentMethod,
   validateActiveSaleItems,
@@ -1319,13 +1322,117 @@ test('computeChannelPriceSummary computes override delta and net margin after co
   assert.equal(summary.diffAmount, 5);
   assert.equal(summary.diffPercent, 25);
   assert.equal(summary.unitMargin, 20);
-  // 25 - 5 - (25 * 0.20) = 15
+  // 25 * 0.20 = 5; 25 - 5 - 5 = 15
+  assert.equal(summary.commissionAmount, 5);
   assert.equal(summary.netUnitMargin, 15);
   assert.equal(summary.netMarginRate, 60);
 
   const same = computeChannelPriceSummary(20, 20, 5, 0);
   assert.equal(same.hasOverride, false);
   assert.equal(same.diffAmount, 0);
+  assert.equal(same.commissionAmount, 0);
+});
+
+test('channel price priority, commission on sale price, and net margin apply across helpers', () => {
+  // Channel override takes priority over atelier price; null/undefined falls back to atelier
+  assert.equal(resolveEffectiveChannelPrice(18, 20), 20);
+  assert.equal(resolveEffectiveChannelPrice(18, null), 18);
+  assert.equal(resolveEffectiveChannelPrice(18, undefined), 18);
+
+  const consignment20: Channel = {
+    id: 'ch-c20',
+    name: 'Boutique 20%',
+    type: 'consignment',
+    stand_fee: 0,
+    commission_rate: 20,
+    start_date: null,
+    end_date: null,
+    is_active: true,
+    created_at: '2026-12-01T10:00:00.000Z',
+  };
+  const online10: Channel = {
+    id: 'ch-o10',
+    name: 'Marketplace 10%',
+    type: 'online',
+    stand_fee: 0,
+    commission_rate: 10,
+    start_date: null,
+    end_date: null,
+    is_active: true,
+    created_at: '2026-12-01T10:00:00.000Z',
+  };
+
+  // 20€ sale, 6€ cost, 20% commission = 4€ -> net margin 20 - 6 - 4 = 10€ (50%)
+  assert.equal(computeChannelCommissionAmount(20, consignment20), 4);
+  const b20 = computeSaleMarginBreakdown(
+    {total_amount: 20, total_cost: 6, net_margin: 14},
+    consignment20
+  );
+  assert.equal(b20.grossMargin, 14);
+  assert.equal(b20.commission, 4);
+  assert.equal(b20.netMargin, 10);
+  assert.equal(b20.netMarginRate, 50);
+
+  // 20€ sale, 6€ cost, 10% commission on online channel = 2€ -> net margin 20 - 6 - 2 = 12€ (60%)
+  assert.equal(computeChannelCommissionAmount(20, online10), 2);
+  const b10 = computeSaleMarginBreakdown(
+    {total_amount: 20, total_cost: 6, net_margin: 14},
+    online10
+  );
+  assert.equal(b10.netMargin, 12);
+  assert.equal(b10.netMarginRate, 60);
+
+  // Dashboard topProducts deducts commission on each item's sale price
+  const sales: Sale[] = [
+    {
+      id: 's-c20',
+      total_amount: 20,
+      total_cost: 6,
+      net_margin: 14,
+      payment_method: 'CB',
+      channel_id: consignment20.id,
+      event_name: consignment20.name,
+      sumup_transaction_id: null,
+      created_at: '2026-12-20T12:00:00.000Z',
+      items: [
+        {
+          id: 'i1',
+          sale_id: 's-c20',
+          product_id: 'p-test',
+          product_name: 'Bougie Test',
+          quantity: 1,
+          unit_price: 20,
+          unit_cost: 6,
+        },
+      ],
+    },
+    {
+      id: 's-o10',
+      total_amount: 20,
+      total_cost: 6,
+      net_margin: 14,
+      payment_method: 'CB',
+      channel_id: online10.id,
+      event_name: online10.name,
+      sumup_transaction_id: null,
+      created_at: '2026-12-20T13:00:00.000Z',
+      items: [
+        {
+          id: 'i2',
+          sale_id: 's-o10',
+          product_id: 'p-test',
+          product_name: 'Bougie Test',
+          quantity: 1,
+          unit_price: 20,
+          unit_cost: 6,
+        },
+      ],
+    },
+  ];
+  const stats = computeDashboardStats(sales, [consignment20, online10]);
+  assert.equal(stats.commissionsTotal, 6);
+  assert.equal(stats.netMargin, 22);
+  assert.equal(stats.topProducts[0].margin, 22);
 });
 
 test('computeTransferStockAdjustment transfers between atelier and channel without losing units', () => {

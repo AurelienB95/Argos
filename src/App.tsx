@@ -254,6 +254,7 @@ export default function App() {
             initialViewMode={controlLaunch.mode}
             channels={channels}
             products={products}
+            channelProducts={channelProducts}
             sales={sales}
             sumupStatus={sumup.status}
             discrepancyCount={sumup.discrepancies.length}

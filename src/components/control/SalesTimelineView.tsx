@@ -1,6 +1,7 @@
 import {ArrowDown, ArrowUp, Calendar, Pencil, Trash2} from 'lucide-react';
 import type {Channel, Sale} from '../../types';
 import {
+  computeSaleMarginBreakdown,
   formatCurrency,
   getChannelTypeLabel,
   groupSalesChronologically,
@@ -28,15 +29,15 @@ export function SalesTimelineView({
   onDeleteSale,
 }: SalesTimelineViewProps) {
   const days = groupSalesChronologically(sales, sortOrder);
-  const totalMargin = roundCurrency(
-    sales.reduce(
-      (sum, sale) =>
-        sum +
-        (Number.isFinite(sale.net_margin)
-          ? sale.net_margin
-          : sale.total_amount - sale.total_cost),
-      0
-    )
+  const {totalMargin, totalCommissions} = sales.reduce(
+    (acc, sale) => {
+      const channel = resolveSaleChannel(sale, channels);
+      const breakdown = computeSaleMarginBreakdown(sale, channel);
+      acc.totalMargin = roundCurrency(acc.totalMargin + breakdown.netMargin);
+      acc.totalCommissions = roundCurrency(acc.totalCommissions + breakdown.commission);
+      return acc;
+    },
+    {totalMargin: 0, totalCommissions: 0}
   );
 
   return (
@@ -54,7 +55,8 @@ export function SalesTimelineView({
             {days.length} jour{days.length > 1 ? 's' : ''})
           </h2>
           <p className="mt-0.5 text-xs text-stone-500 dark:text-stone-400 tabular-nums">
-            Marge brute cumulée : {formatCurrency(totalMargin)}
+            Marge nette cumulée : {formatCurrency(totalMargin)}
+            {totalCommissions > 0 ? ` · Com. −${formatCurrency(totalCommissions)}` : ''}
           </p>
         </div>
 

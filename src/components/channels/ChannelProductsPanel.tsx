@@ -792,6 +792,14 @@ export function ChannelProductsPanel({
                                     {formatPercent(priceSummary.diffPercent, 1)})
                                   </span>
                                 )}
+                                {priceSummary.commissionAmount > 0 && (
+                                  <>
+                                    <span aria-hidden="true"> · </span>
+                                    <span>
+                                      Com. −{formatCurrency(priceSummary.commissionAmount)}
+                                    </span>
+                                  </>
+                                )}
                                 <span aria-hidden="true"> · </span>
                                 Marge nette {formatCurrency(priceSummary.netUnitMargin)} (
                                 {formatPercent(priceSummary.netMarginRate, 0)})

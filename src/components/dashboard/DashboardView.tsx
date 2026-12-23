@@ -12,6 +12,7 @@ import type {DataSourceMode} from '../../hooks/useArgosData';
 import {
   computeChannelComparison,
   computeDashboardStats,
+  computeSaleMarginBreakdown,
   filterSalesByPeriod,
   formatCurrency,
   formatDateTime,
@@ -693,6 +694,7 @@ export function DashboardView({
                   0
                 );
                 const channel = resolveSaleChannel(sale, channels);
+                const saleMargin = computeSaleMarginBreakdown(sale, channel);
                 return (
                   <div key={sale.id} className="py-3 flex items-center justify-between gap-4">
                     <div className="min-w-0">
@@ -718,7 +720,11 @@ export function DashboardView({
                         {formatCurrency(sale.total_amount)}
                       </p>
                       <p className="font-mono tabular-nums text-xs text-stone-500 dark:text-stone-400">
-                        +{formatCurrency(sale.net_margin)}
+                        {saleMargin.netMargin >= 0 ? '+' : ''}
+                        {formatCurrency(saleMargin.netMargin)}
+                        {saleMargin.commission > 0
+                          ? ` (com. −${formatCurrency(saleMargin.commission)})`
+                          : ''}
                       </p>
                     </div>
                   </div>

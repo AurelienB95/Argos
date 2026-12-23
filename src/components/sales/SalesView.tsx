@@ -35,7 +35,9 @@ import {
   buildDiscountSaleItem,
   calculateCartDiscount,
   calculateCartTotals,
+  computeChannelCommissionAmount,
   computeMultiChannelLiveStats,
+  computeSaleMarginBreakdown,
   computeSaleStockPlan,
   filterProductsForChannel,
   filterSalesByChannels,
@@ -287,7 +289,12 @@ export function SalesView({
     [totals.revenue, discountType, parsedDiscountValue]
   );
 
-  const discountedNetMargin = roundCurrency(discountSummary.total - totals.cost);
+  const cartCommission = useMemo(
+    () => computeChannelCommissionAmount(discountSummary.total, activeChannel),
+    [discountSummary.total, activeChannel]
+  );
+  const discountedGrossMargin = roundCurrency(discountSummary.total - totals.cost);
+  const discountedNetMargin = roundCurrency(discountedGrossMargin - cartCommission);
   const discountedMarginRate =
     discountSummary.total > 0
       ? roundCurrency((discountedNetMargin / discountSummary.total) * 100)
@@ -1256,8 +1263,20 @@ export function SalesView({
                 {formatCurrency(discountSummary.total)}
               </span>
             </div>
+            {cartCommission > 0 && activeChannel && (
+              <div className="flex items-baseline justify-between text-xs text-stone-500 dark:text-stone-400">
+                <span>
+                  Commission canal ({formatPercent(activeChannel.commission_rate, 0)})
+                </span>
+                <span className="font-mono tabular-nums">
+                  −{formatCurrency(cartCommission)}
+                </span>
+              </div>
+            )}
             <div className="flex items-baseline justify-between text-xs">
-              <span className="text-stone-500 dark:text-stone-400">Marge brute estimée</span>
+              <span className="text-stone-500 dark:text-stone-400">
+                {cartCommission > 0 ? 'Marge nette estimée' : 'Marge estimée'}
+              </span>
               <span className="font-mono tabular-nums font-medium text-amber-700 dark:text-amber-400">
                 {formatCurrency(discountedNetMargin)} ({formatPercent(discountedMarginRate)})
               </span>
@@ -1343,6 +1362,7 @@ export function SalesView({
             <ul className="divide-y divide-stone-200/70 dark:divide-white/[0.06]">
               {filteredHistory.map((sale) => {
                 const channel = resolveSaleChannel(sale, channels);
+                const saleMargin = computeSaleMarginBreakdown(sale, channel);
                 const itemsSummary = sale.items
                   .map((i) => `${i.quantity}× ${i.product_name}`)
                   .join(', ');
@@ -1403,7 +1423,9 @@ export function SalesView({
                           {formatCurrency(sale.total_amount)}
                         </p>
                         <p className="font-mono tabular-nums text-xs text-stone-500 dark:text-stone-400">
-                          Marge {formatCurrency(sale.net_margin)}
+                          {saleMargin.commission > 0
+                            ? `Marge nette ${formatCurrency(saleMargin.netMargin)} · Com. −${formatCurrency(saleMargin.commission)}`
+                            : `Marge ${formatCurrency(saleMargin.netMargin)}`}
                         </p>
                       </div>
 
@@ -1444,6 +1466,7 @@ export function SalesView({
         sale={saleToEdit}
         channels={channels}
         products={products}
+        channelProducts={channelProducts}
         onClose={() => setSaleToEdit(null)}
         onSave={async (id, payload) => {
           const updated = await onEditSale(id, payload);

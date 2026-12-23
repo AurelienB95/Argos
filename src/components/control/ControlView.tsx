@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type {
   Channel,
+  ChannelProduct,
   PaymentMethod,
   PeriodFilter,
   Product,
@@ -23,6 +24,7 @@ import type {
 } from '../../types';
 import {
   computeReconciliation,
+  computeSaleMarginBreakdown,
   detectDuplicateSales,
   filterSalesByDateRange,
   filterSalesByPeriod,
@@ -31,7 +33,6 @@ import {
   formatSaleItemPaymentMethod,
   getChannelTypeLabel,
   resolveSaleChannel,
-  roundCurrency,
 } from '../../utils/analytics';
 import {ConfirmDialog} from '../common/ConfirmDialog';
 import {EditSaleModal} from './EditSaleModal';
@@ -42,6 +43,7 @@ export type ControlViewMode = 'journal' | 'timeline';
 interface ControlViewProps {
   channels: Channel[];
   products: Product[];
+  channelProducts?: ChannelProduct[];
   sales: Sale[];
   sumupStatus: SumUpSyncStatus;
   discrepancyCount: number;
@@ -73,6 +75,7 @@ const PERIOD_LABELS: Record<PeriodFilter, string> = {
 export function ControlView({
   channels,
   products,
+  channelProducts = [],
   sales,
   sumupStatus,
   discrepancyCount,
@@ -611,10 +614,7 @@ export function ControlView({
           <ul className="divide-y divide-stone-200/70 dark:divide-white/[0.06]">
             {filteredSales.map((sale) => {
               const channel = resolveSaleChannel(sale, channels);
-              const commission =
-                channel && channel.type === 'consignment' && channel.commission_rate > 0
-                  ? roundCurrency(sale.total_amount * (channel.commission_rate / 100))
-                  : 0;
+              const {commission, netMargin} = computeSaleMarginBreakdown(sale, channel);
               const isDuplicate = duplicateReport.duplicateSaleIds.has(sale.id);
               return (
                 <li
@@ -671,8 +671,9 @@ export function ControlView({
                           {formatCurrency(sale.total_amount)}
                         </p>
                         <p className="font-mono tabular-nums text-xs text-stone-500 dark:text-stone-400">
-                          Marge brute {formatCurrency(sale.net_margin)}
-                          {commission > 0 ? ` · Com. -${formatCurrency(commission)}` : ''}
+                          {commission > 0
+                            ? `Marge nette ${formatCurrency(netMargin)} · Com. −${formatCurrency(commission)}`
+                            : `Marge nette ${formatCurrency(netMargin)}`}
                         </p>
                       </div>
 
@@ -748,6 +749,7 @@ export function ControlView({
         sale={saleToEdit}
         channels={channels}
         products={products}
+        channelProducts={channelProducts}
         onClose={() => setSaleToEdit(null)}
         onSave={async (id, payload) => {
           const updated = await onEditSale(id, payload);
