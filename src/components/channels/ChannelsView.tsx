@@ -490,13 +490,14 @@ export function ChannelsView({
                               onClick={() => setSelectedProductsChannelId(channel.id)}
                               aria-label={`Gérer les articles de « ${channel.name} »`}
                               title="Gérer les articles, tarifs et stocks"
-                              className={`min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg cursor-pointer transition-colors ${
+                              className={`min-h-[36px] px-2.5 inline-flex items-center gap-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
                                 selectedProductsChannelId === channel.id
-                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
-                                  : 'text-stone-500 hover:text-amber-700 dark:text-stone-400 dark:hover:text-amber-400 hover:bg-stone-100 dark:hover:bg-white/[0.06]'
+                                  ? 'border-stone-900 bg-stone-900 text-white dark:border-amber-400/50 dark:bg-amber-500/15 dark:text-amber-300'
+                                  : 'border-stone-200 dark:border-white/10 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/[0.06]'
                               }`}
                             >
-                              <Package className="h-4 w-4" aria-hidden="true" />
+                              <Package className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                              <span>Articles</span>
                             </button>
                             <button
                               type="button"

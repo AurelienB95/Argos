@@ -105,23 +105,13 @@ export function DashboardView({
           </h1>
           <p className="mt-1.5 text-sm text-stone-600 dark:text-stone-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span>{PERIOD_DESCRIPTIONS[period]}</span>
-            <span aria-hidden="true">·</span>
-            {mode === 'supabase' ? (
-              <span>
-                Connecté à Supabase · Synchro SumUp 22h
-                {lastSyncLog ? ' (' + lastSyncLog.matched_count + ' rapprochés)' : ''}
-              </span>
-            ) : (
+            {mode === 'supabase' && (
               <>
-                <span>Mode local (démo)</span>
-                <span aria-hidden="true" className="hidden sm:inline">·</span>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('settings')}
-                  className="underline underline-offset-4 text-amber-700 dark:text-amber-400 hover:text-amber-600 dark:hover:text-amber-300 cursor-pointer whitespace-nowrap"
-                >
-                  Configurer Supabase
-                </button>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Synchro SumUp 22h
+                  {lastSyncLog ? ' (' + lastSyncLog.matched_count + ' rapprochés)' : ''}
+                </span>
               </>
             )}
           </p>

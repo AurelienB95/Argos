@@ -7,7 +7,6 @@ import {
   Eye,
   EyeOff,
   Moon,
-  RotateCcw,
   Sun,
 } from 'lucide-react';
 import type {ArgosSettings, ThemeMode} from '../../types';
@@ -22,7 +21,7 @@ interface SettingsViewProps {
   theme: ThemeMode;
   onSetTheme: (theme: ThemeMode) => void;
   mode: DataSourceMode;
-  onRestoreDemoData: () => void;
+  onRestoreDemoData?: () => void;
 }
 
 export function SettingsView({
@@ -31,7 +30,6 @@ export function SettingsView({
   theme,
   onSetTheme,
   mode,
-  onRestoreDemoData,
 }: SettingsViewProps) {
   const [draft, setDraft] = useState<ArgosSettings>(settings);
   const [showSupabaseKey, setShowSupabaseKey] = useState(false);
@@ -43,8 +41,6 @@ export function SettingsView({
 
   const [schemaOpen, setSchemaOpen] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
-  const [confirmReset, setConfirmReset] = useState(false);
-  const [resetDone, setResetDone] = useState(false);
   const [autoSyncEnabled, setAutoSyncEnabled] = useState(false);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
   const [manualSyncing, setManualSyncing] = useState(false);
@@ -125,13 +121,6 @@ export function SettingsView({
     } catch {
       setCopiedSql(false);
     }
-  }
-
-  function handleConfirmReset() {
-    onRestoreDemoData();
-    setConfirmReset(false);
-    setResetDone(true);
-    window.setTimeout(() => setResetDone(false), 3000);
   }
 
   return (
@@ -493,47 +482,6 @@ export function SettingsView({
           </div>
         </div>
 
-        {mode === 'local' && (
-          <div className="pt-4 border-t border-stone-200/70 dark:border-white/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <p className="text-sm font-medium text-stone-900 dark:text-stone-100">
-                Données de démonstration locales
-              </p>
-              <p className="text-xs text-stone-500 dark:text-stone-400">
-                Restaure le catalogue de bougies et les ventes d’exemple enregistrés localement.
-              </p>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {confirmReset ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleConfirmReset}
-                    className="min-h-[40px] px-3.5 rounded-xl bg-amber-500 text-stone-950 text-xs font-semibold cursor-pointer"
-                  >
-                    Confirmer
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmReset(false)}
-                    className="min-h-[40px] px-3 rounded-xl border border-stone-200 dark:border-white/10 text-xs text-stone-600 dark:text-stone-300 cursor-pointer"
-                  >
-                    Annuler
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmReset(true)}
-                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl border border-stone-300 dark:border-white/15 text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/[0.06] cursor-pointer"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{resetDone ? 'Données restaurées' : 'Réinitialiser la démo'}</span>
-                </button>
-              )}
-            </div>
-          </div>
-        )}
       </section>
     </div>
   );

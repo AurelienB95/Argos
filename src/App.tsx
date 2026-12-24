@@ -277,6 +277,7 @@ export default function App() {
             onDeleteProduct={removeProduct}
             onReassignCategory={reassignProductCategory}
             onReturnProductStockToAtelier={returnProductStockToAtelier}
+            onAdjustAtelierStock={adjustAtelierStock}
           />
         )}
 

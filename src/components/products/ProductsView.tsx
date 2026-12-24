@@ -1,5 +1,5 @@
-import {type FormEvent, useEffect, useMemo, useState} from 'react';
-import {AlertTriangle, Check, ChevronDown, Pencil, Plus, Search, Tag, Trash2, X} from 'lucide-react';
+import {type FormEvent, useEffect, useMemo, useRef, useState} from 'react';
+import {AlertTriangle, Check, ChevronDown, Minus, Pencil, Plus, RotateCcw, Search, Tag, Trash2, X} from 'lucide-react';
 import type {Channel, ChannelProduct, Product, ProductInput} from '../../types';
 import {loadManagedCategories, saveManagedCategories} from '../../services/storage';
 import {
@@ -25,6 +25,7 @@ interface ProductsViewProps {
   onDeleteProduct: (id: string) => Promise<void>;
   onReassignCategory?: (fromCategory: string, toCategory: string) => Promise<number>;
   onReturnProductStockToAtelier?: (productId: string) => Promise<number>;
+  onAdjustAtelierStock?: (deltas: Map<string, number>) => Promise<void>;
 }
 
 const DEFAULT_FORM: ProductInput = {
@@ -49,6 +50,7 @@ export function ProductsView({
   onDeleteProduct,
   onReassignCategory,
   onReturnProductStockToAtelier,
+  onAdjustAtelierStock,
 }: ProductsViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -73,8 +75,34 @@ export function ProductsView({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmDeactivateProductId, setConfirmDeactivateProductId] = useState<string | null>(null);
   const [togglingProductId, setTogglingProductId] = useState<string | null>(null);
+  const [stockBusyId, setStockBusyId] = useState<string | null>(null);
+  const [undoToast, setUndoToast] = useState<{product: Product; label: string} | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+    };
+  }, []);
+
+  function showUndoToast(product: Product, label: string) {
+    if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+    setUndoToast({product, label});
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndoToast(null);
+      undoTimerRef.current = null;
+    }, 7000);
+  }
+
+  function dismissUndoToast() {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    setUndoToast(null);
+  }
 
   useEffect(() => {
     if (!isModalOpen && !confirmDeactivateProductId) return;
@@ -410,9 +438,10 @@ export function ProductsView({
               }
             : {is_active: false};
         await onEditProduct(product.id, patch);
-        setFeedback(
+        showUndoToast(
+          product,
           returnedFromChannels > 0
-            ? `« ${product.name} » désactivé (${returnedFromChannels} unité${returnedFromChannels > 1 ? 's' : ''} remise${returnedFromChannels > 1 ? 's' : ''} en stock atelier · liaisons canaux conservées).`
+            ? `« ${product.name} » désactivé (${returnedFromChannels} u. remises en stock atelier).`
             : `« ${product.name} » désactivé.`
         );
       }
@@ -424,6 +453,30 @@ export function ProductsView({
     } finally {
       setTogglingProductId(null);
     }
+  }
+
+  async function handleQuickAtelierStock(product: Product, delta: 1 | -1) {
+    if (!onAdjustAtelierStock) return;
+    if (delta === -1 && product.stock <= 0) return;
+    setActionError(null);
+    setStockBusyId(product.id);
+    try {
+      // adjustAtelierStock expects consumed amount (+ reduces, - increases)
+      await onAdjustAtelierStock(new Map([[product.id, -delta]]));
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Impossible de modifier le stock atelier.'
+      );
+    } finally {
+      setStockBusyId(null);
+    }
+  }
+
+  async function handleUndoDeactivate() {
+    if (!undoToast) return;
+    const target = undoToast.product;
+    dismissUndoToast();
+    await applyToggleActive(target, true);
   }
 
   function handleStatusClick(product: Product) {
@@ -636,7 +689,6 @@ export function ProductsView({
                     const breakdown = stockBreakdownByProductId.get(product.id);
                     const globalStock = breakdown?.globalStock ?? product.stock;
                     const atelierStock = breakdown?.atelierStock ?? product.stock;
-                    const channelStock = breakdown?.channelStock ?? 0;
                     const activeAllocations =
                       breakdown?.allocations.filter((a) => a.allocatedStock > 0) ?? [];
                     return (
@@ -690,17 +742,43 @@ export function ProductsView({
                           >
                             {globalStock}
                           </span>
-                          <span className="block text-[11px] font-sans text-stone-500 dark:text-stone-400 whitespace-nowrap">
-                            Atelier {atelierStock}
-                            {channelStock > 0 ? ` · Canaux ${channelStock}` : ''}
-                          </span>
+                          <div className="mt-1 flex items-center justify-end gap-1.5 font-sans text-[11px] text-stone-500 dark:text-stone-400 whitespace-nowrap">
+                            {onAdjustAtelierStock ? (
+                              <div className="inline-flex items-center gap-1 rounded-lg border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-white/[0.03] px-1 py-0.5">
+                                <button
+                                  type="button"
+                                  disabled={stockBusyId === product.id || atelierStock <= 0}
+                                  onClick={() => void handleQuickAtelierStock(product, -1)}
+                                  aria-label={`Retirer 1 du stock atelier de « ${product.name} »`}
+                                  className="h-5 w-5 inline-flex items-center justify-center rounded hover:bg-stone-200 dark:hover:bg-white/10 text-stone-600 dark:text-stone-300 disabled:opacity-35 cursor-pointer"
+                                >
+                                  <Minus className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                                <span className="font-mono tabular-nums text-[11px] font-medium text-stone-700 dark:text-stone-200 px-0.5">
+                                  Atelier {atelierStock}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={stockBusyId === product.id}
+                                  onClick={() => void handleQuickAtelierStock(product, 1)}
+                                  aria-label={`Ajouter 1 au stock atelier de « ${product.name} »`}
+                                  className="h-5 w-5 inline-flex items-center justify-center rounded hover:bg-stone-200 dark:hover:bg-white/10 text-stone-600 dark:text-stone-300 disabled:opacity-35 cursor-pointer"
+                                >
+                                  <Plus className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                              </div>
+                            ) : (
+                              <span>Atelier {atelierStock}</span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-4 px-4 text-xs">
                           <button
                             type="button"
+                            role="switch"
+                            aria-checked={product.is_active}
                             disabled={togglingProductId === product.id}
                             onClick={() => handleStatusClick(product)}
-                            aria-pressed={product.is_active}
                             aria-label={
                               product.is_active
                                 ? `Désactiver « ${product.name} »`
@@ -708,24 +786,32 @@ export function ProductsView({
                             }
                             title={
                               product.is_active
-                                ? 'Cliquer pour passer ce produit en inactif'
-                                : 'Cliquer pour réactiver ce produit'
+                                ? 'Basculer pour désactiver ce produit'
+                                : 'Basculer pour réactiver ce produit'
                             }
-                            className={`inline-flex items-center gap-1.5 min-h-[32px] px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap ${
-                              product.is_active
-                                ? 'border-amber-500/35 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300 dark:border-amber-400/30 dark:hover:bg-amber-400/20'
-                                : 'border-stone-200 bg-stone-100 text-stone-600 hover:bg-stone-200/80 dark:border-white/10 dark:bg-white/[0.04] dark:text-stone-400 dark:hover:bg-white/[0.08]'
-                            }`}
+                            className="inline-flex items-center gap-2 min-h-[32px] cursor-pointer disabled:opacity-60 whitespace-nowrap group"
                           >
                             <span
                               aria-hidden="true"
-                              className={`h-1.5 w-1.5 rounded-full ${
+                              className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors ${
                                 product.is_active
-                                  ? 'bg-amber-600 dark:bg-amber-400'
-                                  : 'bg-stone-400 dark:bg-stone-500'
+                                  ? 'bg-emerald-600 dark:bg-emerald-500'
+                                  : 'bg-stone-300 dark:bg-white/15'
                               }`}
-                            />
-                            <span>
+                            >
+                              <span
+                                className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transform transition-transform mt-0.5 ${
+                                  product.is_active ? 'translate-x-4.5' : 'translate-x-0.5'
+                                }`}
+                              />
+                            </span>
+                            <span
+                              className={`text-xs font-medium ${
+                                product.is_active
+                                  ? 'text-stone-900 dark:text-stone-100'
+                                  : 'text-stone-500 dark:text-stone-400'
+                              }`}
+                            >
                               {togglingProductId === product.id
                                 ? '...'
                                 : product.is_active
@@ -788,7 +874,6 @@ export function ProductsView({
                 const breakdown = stockBreakdownByProductId.get(product.id);
                 const globalStock = breakdown?.globalStock ?? product.stock;
                 const atelierStock = breakdown?.atelierStock ?? product.stock;
-                const channelStock = breakdown?.channelStock ?? 0;
                 const activeAllocations =
                   breakdown?.allocations.filter((a) => a.allocatedStock > 0) ?? [];
                 return (
@@ -832,8 +917,7 @@ export function ProductsView({
                         Global {globalStock}
                         <span className="font-sans font-normal text-stone-500 dark:text-stone-400">
                           {' '}
-                          (Atelier {atelierStock}
-                          {channelStock > 0 ? ` · Canaux ${channelStock}` : ''})
+                          (Atelier {atelierStock})
                         </span>
                       </span>
                     </div>
@@ -846,32 +930,41 @@ export function ProductsView({
                       </p>
                     )}
 
-                    <div className="flex items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <button
                         type="button"
+                        role="switch"
+                        aria-checked={product.is_active}
                         disabled={togglingProductId === product.id}
                         onClick={() => handleStatusClick(product)}
-                        aria-pressed={product.is_active}
                         aria-label={
                           product.is_active
                             ? `Désactiver « ${product.name} »`
                             : `Activer « ${product.name} »`
                         }
-                        className={`inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg border text-xs font-medium transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap ${
-                          product.is_active
-                            ? 'border-amber-500/35 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300 dark:border-amber-400/30 dark:hover:bg-amber-400/20'
-                            : 'border-stone-200 bg-stone-100 text-stone-600 hover:bg-stone-200/80 dark:border-white/10 dark:bg-white/[0.04] dark:text-stone-400 dark:hover:bg-white/[0.08]'
-                        }`}
+                        className="inline-flex items-center gap-2 min-h-[40px] cursor-pointer disabled:opacity-60 whitespace-nowrap"
                       >
                         <span
                           aria-hidden="true"
-                          className={`h-1.5 w-1.5 rounded-full ${
+                          className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors ${
                             product.is_active
-                              ? 'bg-amber-600 dark:bg-amber-400'
-                              : 'bg-stone-400 dark:bg-stone-500'
+                              ? 'bg-emerald-600 dark:bg-emerald-500'
+                              : 'bg-stone-300 dark:bg-white/15'
                           }`}
-                        />
-                        <span>
+                        >
+                          <span
+                            className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transform transition-transform mt-0.5 ${
+                              product.is_active ? 'translate-x-4.5' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </span>
+                        <span
+                          className={`text-xs font-medium ${
+                            product.is_active
+                              ? 'text-stone-900 dark:text-stone-100'
+                              : 'text-stone-500 dark:text-stone-400'
+                          }`}
+                        >
                           {togglingProductId === product.id
                             ? '...'
                             : product.is_active
@@ -879,6 +972,32 @@ export function ProductsView({
                               : 'Inactif'}
                         </span>
                       </button>
+
+                      {onAdjustAtelierStock && (
+                        <div className="inline-flex items-center gap-1 rounded-lg border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-white/[0.03] px-1.5 min-h-[36px]">
+                          <button
+                            type="button"
+                            disabled={stockBusyId === product.id || atelierStock <= 0}
+                            onClick={() => void handleQuickAtelierStock(product, -1)}
+                            aria-label={`Retirer 1 du stock atelier de « ${product.name} »`}
+                            className="h-7 w-7 inline-flex items-center justify-center rounded hover:bg-stone-200 dark:hover:bg-white/10 text-stone-700 dark:text-stone-200 disabled:opacity-35 cursor-pointer"
+                          >
+                            <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <span className="font-mono tabular-nums text-xs font-medium text-stone-800 dark:text-stone-200 px-1 whitespace-nowrap">
+                            Atelier {atelierStock}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={stockBusyId === product.id}
+                            onClick={() => void handleQuickAtelierStock(product, 1)}
+                            aria-label={`Ajouter 1 au stock atelier de « ${product.name} »`}
+                            className="h-7 w-7 inline-flex items-center justify-center rounded hover:bg-stone-200 dark:hover:bg-white/10 text-stone-700 dark:text-stone-200 disabled:opacity-35 cursor-pointer"
+                          >
+                            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      )}
 
                       <div className="flex items-center justify-end gap-2">
                         {isConfirming ? (
@@ -1072,7 +1191,10 @@ export function ProductsView({
                     inputMode="decimal"
                     value={costPriceInput}
                     placeholder="0"
-                    onChange={(e) => setCostPriceInput(e.target.value)}
+                    onChange={(e) => {
+                      setCostPriceInput(e.target.value);
+                      if (formError) setFormError(null);
+                    }}
                     className="w-full min-h-[44px] px-3 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
                   />
                 </div>
@@ -1090,7 +1212,10 @@ export function ProductsView({
                     inputMode="decimal"
                     value={salePriceInput}
                     placeholder="0"
-                    onChange={(e) => setSalePriceInput(e.target.value)}
+                    onChange={(e) => {
+                      setSalePriceInput(e.target.value);
+                      if (formError) setFormError(null);
+                    }}
                     className="w-full min-h-[44px] px-3 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
                   />
                 </div>
@@ -1108,7 +1233,10 @@ export function ProductsView({
                     inputMode="numeric"
                     value={stockInput}
                     placeholder="0"
-                    onChange={(e) => setStockInput(e.target.value)}
+                    onChange={(e) => {
+                      setStockInput(e.target.value);
+                      if (formError) setFormError(null);
+                    }}
                     className="w-full min-h-[44px] px-3 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
                   />
                 </div>
@@ -1332,6 +1460,33 @@ export function ProductsView({
         onRenameOrMergeCategory={handleRenameOrMergeCategory}
         onDeleteCategory={handleDeleteCategory}
       />
+      {undoToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 lg:bottom-6 inset-x-4 lg:inset-x-auto lg:right-6 z-40 lg:max-w-md rounded-2xl border border-stone-700/80 bg-stone-900 text-stone-100 shadow-2xl px-4 py-3 flex items-center justify-between gap-3"
+        >
+          <span className="text-sm font-medium leading-snug">{undoToast.label}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleUndoDeactivate()}
+              className="min-h-[34px] px-3 inline-flex items-center gap-1.5 rounded-lg bg-amber-500 text-stone-950 text-xs font-semibold hover:bg-amber-400 cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Annuler</span>
+            </button>
+            <button
+              type="button"
+              onClick={dismissUndoToast}
+              aria-label="Fermer la notification"
+              className="text-stone-400 hover:text-stone-100 cursor-pointer p-0.5"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

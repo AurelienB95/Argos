@@ -41,6 +41,8 @@ const NAV_ITEMS: Array<{id: TabId; label: string; icon: typeof LayoutDashboard}>
   {id: 'settings', label: 'Réglages', icon: Settings},
 ];
 
+const MOBILE_NAV_ITEMS = NAV_ITEMS.filter((item) => item.id !== 'settings');
+
 const TAB_TITLES: Record<TabId, string> = {
   dashboard: 'Pilotage',
   sales: 'Caisse',
@@ -206,13 +208,27 @@ export function AppShell({
             type="button"
             onClick={onToggleTheme}
             aria-label={theme === 'dark' ? 'Passer en thème clair' : 'Passer en thème sombre'}
-            className="min-h-[44px] min-w-[44px] -mr-2 inline-flex items-center justify-center rounded-xl text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/[0.06] cursor-pointer shrink-0"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/[0.06] cursor-pointer shrink-0"
           >
             {theme === 'dark' ? (
               <Sun className="h-[18px] w-[18px]" aria-hidden="true" />
             ) : (
               <Moon className="h-[18px] w-[18px]" aria-hidden="true" />
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectTab('settings')}
+            aria-label="Ouvrir les réglages"
+            aria-current={activeTab === 'settings' ? 'page' : undefined}
+            className={`min-h-[40px] min-w-[40px] -mr-2 inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 ${
+              activeTab === 'settings'
+                ? 'bg-stone-900 text-white dark:bg-amber-500/15 dark:text-amber-300'
+                : 'text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/[0.06]'
+            }`}
+          >
+            <Settings className="h-[18px] w-[18px]" aria-hidden="true" />
           </button>
         </div>
       </header>
@@ -230,8 +246,8 @@ export function AppShell({
         aria-label="Navigation mobile"
         className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-stone-200 dark:border-white/[0.08] bg-white/95 dark:bg-[#111318]/95 backdrop-blur-md pb-safe"
       >
-        <div className="grid grid-cols-6 h-16">
-          {NAV_ITEMS.map(({id, label, icon: Icon}) => {
+        <div className="grid grid-cols-5 h-16">
+          {MOBILE_NAV_ITEMS.map(({id, label, icon: Icon}) => {
             const isActive = activeTab === id;
             return (
               <button
@@ -246,7 +262,7 @@ export function AppShell({
                 }`}
               >
                 <Icon className="h-5 w-5" strokeWidth={isActive ? 2.25 : 1.75} aria-hidden="true" />
-                <span className="text-[10px] sm:text-[11px] font-medium tracking-tight">{label}</span>
+                <span className="text-[11px] font-medium tracking-tight">{label}</span>
               </button>
             );
           })}

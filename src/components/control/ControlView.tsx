@@ -95,8 +95,6 @@ export function ControlView({
   const [channelFilter, setChannelFilter] = useState<string>(initialChannelId ?? 'all');
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [syncFromDate, setSyncFromDate] = useState('');
-  const [syncToDate, setSyncToDate] = useState('');
 
   const [saleToEdit, setSaleToEdit] = useState<Sale | null>(null);
   const [saleToDelete, setSaleToDelete] = useState<Sale | null>(null);
@@ -173,16 +171,16 @@ export function ControlView({
 
   function handleTriggerSync() {
     setErrorBanner(null);
-    if (syncFromDate && syncToDate && syncFromDate > syncToDate) {
-      setErrorBanner('La date de début de synchronisation doit être antérieure à la date de fin.');
+    if (filterFromDate && filterToDate && filterFromDate > filterToDate) {
+      setErrorBanner('La date de début doit être antérieure à la date de fin.');
       return;
     }
     const range: SumUpDateRange = {};
-    if (syncFromDate) {
-      range.oldestTime = new Date(`${syncFromDate}T00:00:00`).toISOString();
+    if (filterFromDate) {
+      range.oldestTime = new Date(`${filterFromDate}T00:00:00`).toISOString();
     }
-    if (syncToDate) {
-      range.newestTime = new Date(`${syncToDate}T23:59:59.999`).toISOString();
+    if (filterToDate) {
+      range.newestTime = new Date(`${filterToDate}T23:59:59.999`).toISOString();
     }
     onStartSumUpSync(
       range.oldestTime || range.newestTime ? range : undefined
@@ -203,45 +201,6 @@ export function ControlView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <div className="flex items-center gap-1.5 rounded-xl border border-stone-200 dark:border-white/10 bg-white dark:bg-[#14161b] px-2.5 min-h-[44px]">
-            <label htmlFor="sumup-sync-from" className="text-[11px] text-stone-500 dark:text-stone-400 whitespace-nowrap">
-              Du
-            </label>
-            <input
-              id="sumup-sync-from"
-              type="date"
-              value={syncFromDate}
-              max={syncToDate || undefined}
-              onChange={(e) => setSyncFromDate(e.target.value)}
-              aria-label="Date de début de synchro SumUp"
-              className="bg-transparent text-xs text-stone-900 dark:text-stone-100 [color-scheme:light] dark:[color-scheme:dark] focus:outline-none"
-            />
-            <label htmlFor="sumup-sync-to" className="text-[11px] text-stone-500 dark:text-stone-400 whitespace-nowrap pl-1">
-              Au
-            </label>
-            <input
-              id="sumup-sync-to"
-              type="date"
-              value={syncToDate}
-              min={syncFromDate || undefined}
-              onChange={(e) => setSyncToDate(e.target.value)}
-              aria-label="Date de fin de synchro SumUp"
-              className="bg-transparent text-xs text-stone-900 dark:text-stone-100 [color-scheme:light] dark:[color-scheme:dark] focus:outline-none"
-            />
-            {(syncFromDate || syncToDate) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSyncFromDate('');
-                  setSyncToDate('');
-                }}
-                aria-label="Effacer la plage de dates SumUp"
-                className="text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer pl-0.5"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
 
           {discrepancyCount > 0 && (
             <button
@@ -374,7 +333,7 @@ export function ControlView({
               <span>Pointage CB (SumUp)</span>
             </p>
             <span className="text-xs font-mono tabular-nums text-stone-500 dark:text-stone-400">
-              {reconciliation.cardCount} txn
+              {reconciliation.cardCount} vente{reconciliation.cardCount > 1 ? 's' : ''}
             </span>
           </div>
           <p className="mt-2 font-mono tabular-nums text-2xl font-semibold text-amber-700 dark:text-amber-400">
@@ -394,7 +353,7 @@ export function ControlView({
               <span>Pointage Espèces</span>
             </p>
             <span className="text-xs font-mono tabular-nums text-stone-500 dark:text-stone-400">
-              {reconciliation.cashCount} txn
+              {reconciliation.cashCount} vente{reconciliation.cashCount > 1 ? 's' : ''}
             </span>
           </div>
           <p className="mt-2 font-mono tabular-nums text-2xl font-semibold text-stone-900 dark:text-stone-50">

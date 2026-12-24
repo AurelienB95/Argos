@@ -245,7 +245,10 @@ export function ChannelModal({
               type="text"
               required
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (error) setError(null);
+              }}
               placeholder={
                 type === 'market'
                   ? 'Ex. Marché de Noël Lyon'
@@ -273,7 +276,10 @@ export function ChannelModal({
                 step="0.01"
                 min="0"
                 value={standFee}
-                onChange={(e) => setStandFee(e.target.value)}
+                onChange={(e) => {
+                  setStandFee(e.target.value);
+                  if (error) setError(null);
+                }}
                 className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
               />
             </div>
@@ -296,7 +302,10 @@ export function ChannelModal({
                 min="0"
                 max="100"
                 value={commissionRate}
-                onChange={(e) => setCommissionRate(e.target.value)}
+                onChange={(e) => {
+                  setCommissionRate(e.target.value);
+                  if (error) setError(null);
+                }}
                 className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] font-mono tabular-nums text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
               />
             </div>
