@@ -65,6 +65,8 @@ export function ProductsView({
   const [costPriceInput, setCostPriceInput] = useState(String(DEFAULT_FORM.cost_price));
   const [salePriceInput, setSalePriceInput] = useState(String(DEFAULT_FORM.sale_price));
   const [stockInput, setStockInput] = useState(String(DEFAULT_FORM.stock));
+  const [isCreatingCategory, setIsCreatingCategory] = useState(false);
+  const [newCategoryInput, setNewCategoryInput] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -93,6 +95,12 @@ export function ProductsView({
     () => mergeProductCategories(managedCategories, products),
     [managedCategories, products]
   );
+
+  const modalCategories = useMemo(() => {
+    const current = normalizeProductCategory(form.category);
+    if (findCategoryMatch(categories, current)) return categories;
+    return [...categories, current].sort((a, b) => a.localeCompare(b, 'fr'));
+  }, [categories, form.category]);
 
   function persistCategories(next: string[]) {
     const byKey = new Map<string, string>();
@@ -242,15 +250,19 @@ export function ProductsView({
     setCostPriceInput(String(DEFAULT_FORM.cost_price));
     setSalePriceInput(String(DEFAULT_FORM.sale_price));
     setStockInput(String(DEFAULT_FORM.stock));
+    setIsCreatingCategory(false);
+    setNewCategoryInput('');
     setFormError(null);
     setIsModalOpen(true);
   }
 
   function openEditModal(product: Product) {
     setEditingProduct(product);
+    const normalized = normalizeProductCategory(product.category);
+    const matchedCategory = findCategoryMatch(categories, normalized) ?? normalized;
     setForm({
       name: product.name,
-      category: product.category,
+      category: matchedCategory,
       format: product.format,
       cost_price: product.cost_price,
       sale_price: product.sale_price,
@@ -260,6 +272,8 @@ export function ProductsView({
     setCostPriceInput(String(product.cost_price));
     setSalePriceInput(String(product.sale_price));
     setStockInput(String(product.stock));
+    setIsCreatingCategory(false);
+    setNewCategoryInput('');
     setFormError(null);
     setIsModalOpen(true);
   }
@@ -291,12 +305,26 @@ export function ProductsView({
       return;
     }
 
+    let resolvedCategory = normalizeProductCategory(form.category);
+    if (isCreatingCategory) {
+      const trimmedNewCategory = newCategoryInput.trim();
+      if (!trimmedNewCategory) {
+        setFormError('Veuillez saisir le nom de la nouvelle catégorie.');
+        return;
+      }
+      const existingMatch = findCategoryMatch(categories, trimmedNewCategory);
+      resolvedCategory = existingMatch ?? trimmedNewCategory;
+    }
+
     setSubmitting(true);
     try {
+      if (isCreatingCategory && !findCategoryMatch(categories, resolvedCategory)) {
+        handleAddCategory(resolvedCategory);
+      }
       const payload: ProductInput = {
         ...form,
         name: form.name.trim(),
-        category: normalizeProductCategory(form.category),
+        category: resolvedCategory,
         format: form.format.trim(),
         cost_price: parsedCost,
         sale_price: parsedSalePrice,
@@ -953,20 +981,63 @@ export function ProductsView({
                   >
                     Catégorie
                   </label>
-                  <input
-                    id="product-category"
-                    type="text"
-                    list="argos-categories"
-                    value={form.category}
-                    onChange={(e) => setForm((f) => ({...f, category: e.target.value}))}
-                    placeholder="Boisées"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
-                  />
-                  <datalist id="argos-categories">
-                    {categories.map((cat) => (
-                      <option key={cat} value={cat} />
-                    ))}
-                  </datalist>
+                  {isCreatingCategory ? (
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="product-category"
+                        type="text"
+                        autoFocus
+                        value={newCategoryInput}
+                        onChange={(e) => setNewCategoryInput(e.target.value)}
+                        placeholder="Nom de la nouvelle catégorie"
+                        className="w-full min-w-0 min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsCreatingCategory(false);
+                          setNewCategoryInput('');
+                          setFormError(null);
+                        }}
+                        title="Revenir à la liste des catégories"
+                        aria-label="Revenir à la liste des catégories"
+                        className="min-h-[44px] min-w-[44px] shrink-0 inline-flex items-center justify-center rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 cursor-pointer"
+                      >
+                        <X className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="relative">
+                      <select
+                        id="product-category"
+                        value={
+                          findCategoryMatch(modalCategories, normalizeProductCategory(form.category)) ??
+                          normalizeProductCategory(form.category)
+                        }
+                        onChange={(e) => {
+                          if (e.target.value === '__new__') {
+                            setIsCreatingCategory(true);
+                            setNewCategoryInput('');
+                            setFormError(null);
+                          } else {
+                            setForm((f) => ({...f, category: e.target.value}));
+                          }
+                        }}
+                        className="appearance-none w-full min-h-[44px] pl-3.5 pr-10 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50 cursor-pointer"
+                      >
+                        {modalCategories.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                        <option value="__new__">+ Nouvelle catégorie…</option>
+                      </select>
+                      <ChevronDown
+                        className="h-4 w-4 absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div>

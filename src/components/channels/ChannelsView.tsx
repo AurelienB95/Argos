@@ -374,7 +374,7 @@ export function ChannelsView({
               Aucun canal trouvé
             </p>
             <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
-              Modifiez vos filtres ou créez un nouveau marché, dépôt-vente ou canal direct.
+              Modifiez vos filtres ou créez un nouveau marché, dépôt-vente, canal direct ou en ligne.
             </p>
           </div>
         ) : (
@@ -588,7 +588,9 @@ export function ChannelsView({
                           ? ` · Stand ${formatCurrency(channel.stand_fee)}`
                           : channel.type === 'consignment'
                             ? ` · Com. ${formatPercent(channel.commission_rate, 0)}`
-                            : ''}
+                            : channel.type === 'online' && channel.commission_rate > 0
+                              ? ` · Com. ${formatPercent(channel.commission_rate, 2)}`
+                              : ''}
                       </span>
                     </div>
 

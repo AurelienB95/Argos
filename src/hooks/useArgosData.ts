@@ -292,7 +292,7 @@ export function useArgosData(settings: ArgosSettings, channelStockAdapter?: Chan
           type: input.type,
           stand_fee: input.type === 'market' ? roundCurrency(Math.max(0, input.stand_fee)) : 0,
           commission_rate:
-            input.type === 'consignment'
+            input.type === 'consignment' || input.type === 'online'
               ? roundCurrency(Math.max(0, Math.min(100, input.commission_rate)))
               : 0,
           start_date: input.start_date || null,
@@ -333,7 +333,7 @@ export function useArgosData(settings: ArgosSettings, channelStockAdapter?: Chan
                 ? roundCurrency(Math.max(0, input.stand_fee ?? channel.stand_fee))
                 : 0;
             const nextCommission =
-              nextType === 'consignment'
+              nextType === 'consignment' || nextType === 'online'
                 ? roundCurrency(
                     Math.max(0, Math.min(100, input.commission_rate ?? channel.commission_rate))
                   )

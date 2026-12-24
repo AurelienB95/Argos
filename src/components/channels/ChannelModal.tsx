@@ -1,5 +1,5 @@
 import {type FormEvent, useEffect, useState} from 'react';
-import {Store, Tag, X, Zap} from 'lucide-react';
+import {Globe, Store, Tag, X, Zap} from 'lucide-react';
 import type {Channel, ChannelInput, ChannelType} from '../../types';
 
 interface ChannelModalProps {
@@ -23,7 +23,7 @@ export function ChannelModal({
   const [type, setType] = useState<ChannelType>(initialType);
   const [name, setName] = useState('');
   const [standFee, setStandFee] = useState('0');
-  const [commissionRate, setCommissionRate] = useState('25');
+  const [commissionRate, setCommissionRate] = useState(initialType === 'consignment' ? '25' : '0');
   const [startDate, setStartDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [endDate, setEndDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [isActive, setIsActive] = useState(true);
@@ -44,7 +44,7 @@ export function ChannelModal({
       setType(initialType);
       setName('');
       setStandFee('0');
-      setCommissionRate('25');
+      setCommissionRate(initialType === 'consignment' ? '25' : '0');
       const today = new Date().toISOString().slice(0, 10);
       setStartDate(initialType === 'market' ? today : '');
       setEndDate(initialType === 'market' ? today : '');
@@ -64,6 +64,19 @@ export function ChannelModal({
 
   if (!open) return null;
 
+  function handleSelectType(nextType: ChannelType) {
+    if (!isEditing && nextType !== type) {
+      if (nextType === 'consignment' && commissionRate === '0') {
+        setCommissionRate('25');
+      } else if (nextType === 'online' && commissionRate === '25') {
+        setCommissionRate('0');
+      }
+    }
+    setType(nextType);
+  }
+
+  const supportsCommission = type === 'consignment' || type === 'online';
+
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     setError(null);
@@ -81,7 +94,7 @@ export function ChannelModal({
       return;
     }
 
-    if (type === 'consignment' && (parsedCommission < 0 || parsedCommission > 100)) {
+    if (supportsCommission && (parsedCommission < 0 || parsedCommission > 100)) {
       setError('Le taux de commission doit être compris entre 0 % et 100 %.');
       return;
     }
@@ -99,7 +112,7 @@ export function ChannelModal({
         name: name.trim(),
         type,
         stand_fee: type === 'market' ? parsedFee : 0,
-        commission_rate: type === 'consignment' ? parsedCommission : 0,
+        commission_rate: supportsCommission ? parsedCommission : 0,
         start_date: normalizedStart,
         end_date: normalizedEnd,
         is_active: isActive,
@@ -155,10 +168,10 @@ export function ChannelModal({
             <span className="block text-xs font-medium text-stone-600 dark:text-stone-300">
               Type de canal
             </span>
-            <div className="grid grid-cols-3 gap-2" role="group" aria-label="Type de canal">
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Type de canal">
               <button
                 type="button"
-                onClick={() => setType('market')}
+                onClick={() => handleSelectType('market')}
                 aria-pressed={type === 'market'}
                 className={`min-h-[48px] px-2 rounded-xl border text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                   type === 'market'
@@ -172,7 +185,7 @@ export function ChannelModal({
 
               <button
                 type="button"
-                onClick={() => setType('consignment')}
+                onClick={() => handleSelectType('consignment')}
                 aria-pressed={type === 'consignment'}
                 className={`min-h-[48px] px-2 rounded-xl border text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                   type === 'consignment'
@@ -186,7 +199,7 @@ export function ChannelModal({
 
               <button
                 type="button"
-                onClick={() => setType('direct')}
+                onClick={() => handleSelectType('direct')}
                 aria-pressed={type === 'direct'}
                 className={`min-h-[48px] px-2 rounded-xl border text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                   type === 'direct'
@@ -196,6 +209,20 @@ export function ChannelModal({
               >
                 <Zap className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>Direct</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSelectType('online')}
+                aria-pressed={type === 'online'}
+                className={`min-h-[48px] px-2 rounded-xl border text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  type === 'online'
+                    ? 'border-amber-500 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                    : 'border-stone-200 dark:border-white/10 text-stone-600 dark:text-stone-400 hover:bg-stone-50 dark:hover:bg-white/[0.04]'
+                }`}
+              >
+                <Globe className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>En ligne</span>
               </button>
             </div>
           </div>
@@ -209,7 +236,9 @@ export function ChannelModal({
                 ? 'Nom du marché / événement'
                 : type === 'consignment'
                   ? 'Nom de la boutique partenaire'
-                  : 'Nom du canal direct'}
+                  : type === 'online'
+                    ? 'Nom de la boutique en ligne'
+                    : 'Nom du canal direct'}
             </label>
             <input
               id="channel-name"
@@ -222,7 +251,9 @@ export function ChannelModal({
                   ? 'Ex. Marché de Noël Lyon'
                   : type === 'consignment'
                     ? 'Ex. Concept Store Maison Claire'
-                    : 'Ex. Atelier / Instagram'
+                    : type === 'online'
+                      ? 'Ex. Site web / Etsy / Instagram'
+                      : 'Ex. Atelier'
               }
               className="w-full min-h-[44px] px-3.5 rounded-xl border border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-[#0d0e11] text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
             />
@@ -248,18 +279,20 @@ export function ChannelModal({
             </div>
           )}
 
-          {type === 'consignment' && (
+          {supportsCommission && (
             <div>
               <label
                 htmlFor="channel-commission-rate"
                 className="block text-xs font-medium text-stone-600 dark:text-stone-300 mb-1.5"
               >
-                Taux de commission boutique (%) — déduit automatiquement de la marge nette
+                {type === 'online'
+                  ? 'Taux de commission plateforme (%) — optionnel, déduit de la marge nette'
+                  : 'Taux de commission boutique (%) — déduit automatiquement de la marge nette'}
               </label>
               <input
                 id="channel-commission-rate"
                 type="number"
-                step="0.5"
+                step="0.01"
                 min="0"
                 max="100"
                 value={commissionRate}

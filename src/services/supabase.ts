@@ -309,6 +309,7 @@ function normalizeChannelType(raw: unknown): ChannelType {
   if (value === 'consignment' || value === 'dépôt-vente' || value === 'depot-vente' || value === 'depot') {
     return 'consignment';
   }
+  if (value === 'online' || value === 'en ligne' || value === 'en-ligne') return 'online';
   return 'direct';
 }
 
@@ -353,7 +354,9 @@ export async function createChannel(
       type: input.type,
       stand_fee: input.type === 'market' ? roundCurrency(Math.max(0, input.stand_fee)) : 0,
       commission_rate:
-        input.type === 'consignment' ? roundCurrency(Math.max(0, Math.min(100, input.commission_rate))) : 0,
+        input.type === 'consignment' || input.type === 'online'
+          ? roundCurrency(Math.max(0, Math.min(100, input.commission_rate)))
+          : 0,
       start_date: input.start_date || null,
       end_date: input.end_date || null,
       is_active: input.is_active,
@@ -362,6 +365,11 @@ export async function createChannel(
     .single();
 
   if (error || !data) {
+    if (error?.code === '23514' && error.message.includes('channels_type_check')) {
+      throw new Error(
+        "Votre table Supabase « channels » n'accepte pas encore le type « En ligne ». Exécutez la mise à jour SQL dans Réglages / Supabase pour autoriser le type 'online'."
+      );
+    }
     throw new Error(`Création du canal impossible : ${error?.message ?? 'Réponse vide'}`);
   }
 
@@ -392,6 +400,11 @@ export async function updateChannel(
     .single();
 
   if (error || !data) {
+    if (error?.code === '23514' && error.message.includes('channels_type_check')) {
+      throw new Error(
+        "Votre table Supabase « channels » n'accepte pas encore le type « En ligne ». Exécutez la mise à jour SQL dans Réglages / Supabase pour autoriser le type 'online'."
+      );
+    }
     throw new Error(`Mise à jour du canal impossible : ${error?.message ?? 'Réponse vide'}`);
   }
 
@@ -1031,7 +1044,7 @@ create table if not exists public.products (
 create table if not exists public.channels (
   id uuid primary key default gen_random_uuid(),
   name text not null,
-  type text not null check (type in ('market', 'consignment', 'direct')) default 'market',
+  type text not null check (type in ('market', 'consignment', 'direct', 'online')) default 'market',
   stand_fee numeric(10,2) not null default 0,
   commission_rate numeric(5,2) not null default 0,
   start_date date,
@@ -1039,6 +1052,10 @@ create table if not exists public.channels (
   is_active boolean not null default true,
   created_at timestamptz not null default now()
 );
+
+-- Migration pour les tables existantes afin d'autoriser le type 'online' (En ligne) :
+alter table public.channels drop constraint if exists channels_type_check;
+alter table public.channels add constraint channels_type_check check (type in ('market', 'consignment', 'direct', 'online'));
 
 create table if not exists public.consignment_items (
   id uuid primary key default gen_random_uuid(),

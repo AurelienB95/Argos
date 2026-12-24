@@ -69,8 +69,9 @@ export function ChannelSelector({
                   {activeChannel.type === 'market' && activeChannel.stand_fee > 0
                     ? ` · Stand ${formatCurrency(activeChannel.stand_fee)}`
                     : ''}
-                  {activeChannel.type === 'consignment' && activeChannel.commission_rate > 0
-                    ? ` · Commission ${formatPercent(activeChannel.commission_rate, 0)}`
+                  {(activeChannel.type === 'consignment' || activeChannel.type === 'online') &&
+                  activeChannel.commission_rate > 0
+                    ? ` · Commission ${formatPercent(activeChannel.commission_rate, activeChannel.type === 'online' ? 2 : 0)}`
                     : ''}
                   {formatChannelDateRange(activeChannel)
                     ? ` · ${formatChannelDateRange(activeChannel)}`
